@@ -1,5 +1,5 @@
 """
-Area — Smooth Bar-by-Bar Dance Choreography, Track-Change Flourish (#10)
+aria — Smooth Bar-by-Bar Dance Choreography, Track-Change Flourish (#10)
 & Phase-Locked Smooth Beat/Energy Sync (#11)
 
 - Uses a monotonic phase clock (never snaps or teleports mid-move).

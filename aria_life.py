@@ -1,5 +1,5 @@
 """
-Area — Passive Life & Environment Module
+aria — Passive Life & Environment Module
 Combines:
   #12 Time-of-Day Rhythm (bright morning, warm amber evening, sleepy midnight yawns)
   #13 Wi-Fi / Hotspot Watcher (confused grey flicker + '?' offline, sparks on reconnect)
@@ -115,7 +115,7 @@ class NetWatcher(QThread):
                     self.online = True
                     self.status_changed.emit(True)
 
-            # Sleep 6s in short chunks so quitting Area is instant
+            # Sleep 6s in short chunks so quitting aria is instant
             for _ in range(24):
                 if not self._running:
                     break
@@ -186,7 +186,7 @@ class LifeEngine:
         return "Late Night"
 
     def trigger_quirk(self, now: float, kind: Optional[str] = None, can_peek: bool = False) -> Optional[str]:
-        """Manually or automatically start a micro-life quirk. Returns 'peek' if Area should edge-peek."""
+        """Manually or automatically start a micro-life quirk. Returns 'peek' if aria should edge-peek."""
         choices = ["stretch", "sneeze"]
         if can_peek:
             choices.append("peek")
@@ -350,7 +350,7 @@ class LifeEngine:
         h: float,
         now: float,
     ) -> None:
-        """Draws floating '?' above Area when Wi-Fi / hotspot is offline."""
+        """Draws floating '?' above aria when Wi-Fi / hotspot is offline."""
         if self._offline_blend < 0.05:
             return
         p.save()

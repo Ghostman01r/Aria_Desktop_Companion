@@ -1,7 +1,7 @@
 """
-Area — Screenshot Detection & Camera Flash Effect
+aria — Screenshot Detection & Camera Flash Effect
 Detects Windows screenshots (Win+Shift+S, PrtScn, Win+PrtScn, Snipping Tool)
-and renders a crisp expanding white flash + 4-point starburst over Area.
+and renders a crisp expanding white flash + 4-point starburst over aria.
 """
 
 import math

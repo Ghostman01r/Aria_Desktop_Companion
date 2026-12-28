@@ -1,7 +1,7 @@
 """
-Area — Direct Tactile Interactions Module
+aria — Direct Tactile Interactions Module
 Combines:
-  #14 Fiery Trash Can (drag-drop files onto Area -> safe Windows Recycle Bin + chomp)
+  #14 Fiery Trash Can (drag-drop files onto aria -> safe Windows Recycle Bin + chomp)
   #16 Pin Indicator & Interaction Helpers (supports Right-Click Pin, Double-Click Focus,
       Scroll Resize, and Middle-Click Cuddle)
 """
@@ -35,6 +35,17 @@ def pick_chomp_quip(paths: List[str]) -> str:
     else:
         label = f"{len(paths)} items"
     return random.choice(CHOMP_QUIPS).format(name=label)
+
+DIZZY_QUIPS = [
+    "Whoa—easy! The whole desktop is spinning!",
+    "Hey! I'm a flame, not a snow globe!",
+    "*Urgh...* Too many G-forces!",
+    "Stop shaking me—my sparks are getting scrambled!",
+]
+
+
+def pick_dizzy_quip() -> str:
+    return random.choice(DIZZY_QUIPS)
 
 
 # ---------------------------------------------------------------------------
@@ -119,9 +130,11 @@ def send_files_to_recycle_bin(paths: List[str]) -> Tuple[List[str], List[str]]:
 
 @dataclass
 class InteractPose:
+    x: float = 0.0
+    y: float = 0.0
     sx: float = 1.0
     sy: float = 1.0
-    y: float = 0.0
+    rot: float = 0.0
     glow_delta: float = 0.0
     wide_boost: float = 0.0
     happy_boost: float = 0.0
@@ -135,6 +148,48 @@ class InteractEngine:
         self._chomp_at = -10.0
         self._chomp_dur = 0.55
 
+        # Shake-to-dizzy tracking
+        self._shake_anchor_x = 0.0
+        self._shake_dir = 0
+        self._shake_active = False
+        self._shake_flips: List[float] = []
+        self._dizzy_at = -10.0
+        self._dizzy_dur = 3.2
+        self._last_dizzy_trigger = -10.0
+
+    def reset_drag(self) -> None:
+        self._shake_active = False
+        self._shake_dir = 0
+        self._shake_flips.clear()
+
+    def on_drag_move(self, gx: float, now: float) -> bool:
+        """Returns True when Aria has been shaken rapidly left and right."""
+        if not self._shake_active:
+            self._shake_active = True
+            self._shake_anchor_x = gx
+            self._shake_dir = 0
+            return False
+
+        dx = gx - self._shake_anchor_x
+        if abs(dx) < 22.0:
+            return False
+
+        cur_dir = 1 if dx > 0 else -1
+        self._shake_anchor_x = gx
+        if self._shake_dir != 0 and cur_dir != self._shake_dir:
+            self._shake_flips.append(now)
+            self._shake_flips = [t for t in self._shake_flips if now - t <= 0.75]
+            if len(self._shake_flips) >= 4 and (now - self._last_dizzy_trigger) >= 4.0:
+                self._shake_flips.clear()
+                self._last_dizzy_trigger = now
+                self._shake_dir = cur_dir
+                return True
+        self._shake_dir = cur_dir
+        return False
+
+    def start_dizzy(self, now: float) -> None:
+        self._dizzy_at = now
+
     def start_chomp(self, now: float) -> None:
         self.drop_hover = False
         self._chomp_at = now
@@ -144,9 +199,9 @@ class InteractEngine:
         self._hover_blend += (target_hover - self._hover_blend) * (1.0 - math.exp(-dt * 12.0))
 
         sx = sy = 1.0
-        y = glow_delta = wide_boost = happy_boost = 0.0
+        x = y = rot = glow_delta = wide_boost = happy_boost = 0.0
 
-        # Hungry wide-eyed hover glow while dragging a file over Area
+        # Hungry wide-eyed hover glow while dragging a file over Aria
         if self._hover_blend > 0.01:
             pulse = 1.0 + 0.06 * math.sin(now * 10.0)
             sx *= 1.0 + 0.08 * self._hover_blend * pulse
@@ -159,14 +214,12 @@ class InteractEngine:
         if 0.0 <= ce < self._chomp_dur:
             k = ce / self._chomp_dur
             if k < 0.35:
-                # Big bite squish
                 bk = math.sin((k / 0.35) * math.pi)
                 sx *= 1.0 + 0.24 * bk
                 sy *= 1.0 - 0.22 * bk
                 y += h * 0.05 * bk
                 glow_delta += 0.35 * bk
             else:
-                # Satisfied bounce up
                 rk = (k - 0.35) / 0.65
                 hop = math.sin(rk * math.pi)
                 y -= h * 0.14 * hop
@@ -174,10 +227,23 @@ class InteractEngine:
                 happy_boost = hop
                 glow_delta += 0.20 * hop
 
+        # Dizzy wobble after being shaken
+        de = now - self._dizzy_at
+        if 0.0 <= de < self._dizzy_dur:
+            dk = de / self._dizzy_dur
+            env = math.sin(min(dk / 0.12, 1.0) * math.pi * 0.5) * ((1.0 - dk) ** 0.85)
+            rot += math.sin(now * 11.5) * 0.32 * env
+            x += math.cos(now * 8.5) * h * 0.08 * env
+            sx *= 1.0 + math.sin(now * 15.0) * 0.06 * env
+            sy *= 1.0 - math.sin(now * 15.0) * 0.06 * env
+            wide_boost = max(wide_boost, 0.75 * env)
+
         return InteractPose(
+            x=x,
+            y=y,
             sx=sx,
             sy=sy,
-            y=y,
+            rot=rot,
             glow_delta=glow_delta,
             wide_boost=wide_boost,
             happy_boost=happy_boost,
@@ -198,7 +264,7 @@ class InteractEngine:
         is_pinned: bool,
         now: float,
     ) -> None:
-        # 1. Glowing dashed drop target ring + pill when dragging a file over Area
+        # 1. Glowing dashed drop target ring + pill when dragging a file over aria
         if self._hover_blend > 0.03:
             p.save()
             ring_r = r * (1.75 + 0.08 * math.sin(now * 9.0))
@@ -216,4 +282,22 @@ class InteractEngine:
             p.setFont(QFont("Segoe UI", 8, QFont.DemiBold))
             p.setPen(QColor(254, 215, 170, int(245 * self._hover_blend)))
             p.drawText(pill_rect, int(Qt.AlignCenter), "Drop to Recycle")
+            p.restore()
+
+        # Orbiting dizzy stars above Aria after shaking
+        de = now - self._dizzy_at
+        if 0.0 <= de < self._dizzy_dur:
+            dk = de / self._dizzy_dur
+            alpha = math.sin(min(dk / 0.12, 1.0) * math.pi * 0.5) * (1.0 - dk)
+            p.save()
+            p.setPen(Qt.NoPen)
+            halo_y = cy - r * 1.48
+            for i in range(3):
+                ang = now * 5.2 + i * (2.0 * math.pi / 3.0)
+                sx_pt = cx + math.cos(ang) * r * 0.85
+                sy_pt = halo_y + math.sin(ang) * r * 0.26
+                depth = 0.75 + 0.35 * ((math.sin(ang) + 1.0) * 0.5)
+                dot = max(2.2, h * 0.036) * depth
+                p.setBrush(QColor(253, 224, 71, int(235 * alpha)))
+                p.drawEllipse(QPointF(sx_pt, sy_pt), dot, dot)
             p.restore()

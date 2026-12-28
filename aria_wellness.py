@@ -1,5 +1,5 @@
 """
-Area — Wellness & Study Rhythm Helpers
+aria — Wellness & Study Rhythm Helpers
 Currently contains StretchWaterGuard (active-time break reminder).
 """
 
@@ -23,7 +23,7 @@ class StretchWaterGuard:
     Tracks continuous active screen time.
     - Idle < 2 min: keeps counting (covers reading PDFs or notes on paper).
     - Idle 2–5 min: pauses the timer without losing your streak.
-    - Idle >= 5 min (or PC sleep / Area sleep): resets the streak to 0.
+    - Idle >= 5 min (or PC sleep / aria sleep): resets the streak to 0.
     """
 
     def __init__(
@@ -72,7 +72,7 @@ class StretchWaterGuard:
             self.active_sec = 0.0
             return None
 
-        # Real break (5+ min away or Area sleeping) -> reset streak once
+        # Real break (5+ min away or aria sleeping) -> reset streak once
         if paused or idle_sec >= self.break_reset_sec:
             should_log = self.active_sec >= 60.0 and not self._reset_announced
             self.active_sec = 0.0

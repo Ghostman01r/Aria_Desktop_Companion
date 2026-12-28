@@ -1,5 +1,5 @@
 """
-Area — Lightweight Windows Reflex & Sensor Engine
+aria — Lightweight Windows Reflex & Sensor Engine
 Watches battery, charger plug/unplug, sustained CPU/RAM load,
 and duration-filtered song-only Windows media (Zen, Spotify, etc.).
 """
@@ -231,7 +231,7 @@ def pick_quip(key: str, **kwargs) -> str:
     return random.choice(QUIPS[key]).format(**kwargs)
 
 
-class AreaSensorWorker(QThread):
+class ariaSensorWorker(QThread):
     snapshot_updated = Signal(object)
     reflex_triggered = Signal(dict)
 
@@ -344,7 +344,7 @@ class AreaSensorWorker(QThread):
                     self._last_debug_sig = sig
                     verdict = "SONG" if song_ok else "SKIP"
                     print(
-                        f"[Area Media -> {verdict}] app={app_id!r} title={title!r} "
+                        f"[aria Media -> {verdict}] app={app_id!r} title={title!r} "
                         f"artist={artist!r} dur={int(duration_s)}s",
                         flush=True,
                     )

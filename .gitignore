@@ -9,7 +9,7 @@ venv/
 env/
 
 # Local user settings (auto-generated on run)
-area_settings.json
+Aria_settings.json
 
 # IDE & OS clutter
 .vscode/

@@ -1,6 +1,6 @@
-# Area — Technical Architecture & Developer Documentation
+# Aria — Technical Architecture & Developer Documentation
 
-This document explains how **Area** is structured, what each module does, how background threads communicate safely with the 30 FPS renderer, and how to extend or integrate an AI brain later.
+This document explains how **Aria** is structured, what each module does, how background threads communicate safely with the 30 FPS renderer, and how to extend or integrate an AI brain later.
 
 ---
 
@@ -9,32 +9,32 @@ This document explains how **Area** is structured, what each module does, how ba
 | File | Responsibility | Execution Context |
 | :--- | :--- | :--- |
 | **`aria_bodyv3.py`** | Main application: frameless transparent window, procedural flame & eye rendering, spring physics, mouse/drag gestures, roaming/perching, system tray, and dark Control Panel. | Main Qt UI Thread (30 FPS) |
-| **`area_sensors.py`** | Hardware & media reflex engine: polls battery, charger state, CPU/RAM load (with hysteresis), and Windows SMTC media sessions (Zen, Spotify, etc.). | Background `QThread` + `asyncio` |
-| **`area_dance.py`** | Choreography & audio engine: 15 bar-by-bar moves, 360° track-change flourish, monotonic beat clock, median BPM lock, and zero-idle WASAPI loopback analyzer. | Main UI Thread + PyAudio callback thread (only when dancing) |
-| **`area_wellness.py`** | `StretchWaterGuard`: tracks continuous active time, pauses on short reads (2–5 min), and resets after a real break (≥ 5 min or sleep). | Main UI Thread (1 Hz) |
-| **`area_screenshot.py`** | `ScreenshotWatcher` & `FlashEffect`: debounced clipboard check (150 ms) + `Pictures\Screenshots` folder watcher + expanding white flash & starburst renderer. | Main UI Thread (event-driven + 1 Hz folder check) |
-| **`area_life.py`** | `NetWatcher` & `LifeEngine`: background internet reachability check (every 6s), time-of-day rhythm (morning/evening/past-10 PM sleepy lids & yawns), and idle micro-quirks (stretch, 5-spark sneeze, edge peek). | Background `QThread` (`NetWatcher`) + Main UI Thread (`LifeEngine`) |
-| **`area_interact.py`** | `InteractEngine` & Win32 Recycle Bin helper (`SHFileOperationW` with `FOF_ALLOWUNDO`): Fiery Trash Can hover/chomp animations and safe file recycling. | Main UI Thread |
-| **`area_settings.json`** | Auto-generated JSON file persisting all user preferences across restarts. | Disk (JSON) |
+| **`Aria_sensors.py`** | Hardware & media reflex engine: polls battery, charger state, CPU/RAM load (with hysteresis), and Windows SMTC media sessions (Zen, Spotify, etc.). | Background `QThread` + `asyncio` |
+| **`Aria_dance.py`** | Choreography & audio engine: 15 bar-by-bar moves, 360° track-change flourish, monotonic beat clock, median BPM lock, and zero-idle WASAPI loopback analyzer. | Main UI Thread + PyAudio callback thread (only when dancing) |
+| **`Aria_wellness.py`** | `StretchWaterGuard`: tracks continuous active time, pauses on short reads (2–5 min), and resets after a real break (≥ 5 min or sleep). | Main UI Thread (1 Hz) |
+| **`Aria_screenshot.py`** | `ScreenshotWatcher` & `FlashEffect`: debounced clipboard check (150 ms) + `Pictures\Screenshots` folder watcher + expanding white flash & starburst renderer. | Main UI Thread (event-driven + 1 Hz folder check) |
+| **`Aria_life.py`** | `NetWatcher` & `LifeEngine`: background internet reachability check (every 6s), time-of-day rhythm (morning/evening/past-10 PM sleepy lids & yawns), and idle micro-quirks (stretch, 5-spark sneeze, edge peek). | Background `QThread` (`NetWatcher`) + Main UI Thread (`LifeEngine`) |
+| **`Aria_interact.py`** | `InteractEngine` & Win32 Recycle Bin helper (`SHFileOperationW` with `FOF_ALLOWUNDO`): Fiery Trash Can hover/chomp animations and safe file recycling. | Main UI Thread |
+| **`Aria_settings.json`** | Auto-generated JSON file persisting all user preferences across restarts. | Disk (JSON) |
 
 ---
 
 ## 2. Threading & Data Flow
 
-Area isolates all blocking OS, network, and audio I/O off the main Qt UI thread so the 30 FPS animation never stutters:
+Aria isolates all blocking OS, network, and audio I/O off the main Qt UI thread so the 30 FPS animation never stutters:
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                         BACKGROUND THREADS                              │
 │                                                                         │
-│  area_sensors.py (QThread + asyncio)                                    │
+│  Aria_sensors.py (QThread + asyncio)                                    │
 │   ├── [0.35s] WinRT SMTC Media Poll -> Duration/Keyword Song Filter     │
 │   └── [1.50s] psutil Hardware Poll  -> Battery, Charger, CPU/RAM        │
 │                                                                         │
-│  area_life.py :: NetWatcher (QThread)                                   │
+│  Aria_life.py :: NetWatcher (QThread)                                   │
 │   └── [6.00s] TCP reachability check -> 2-miss offline hysteresis       │
 │                                                                         │
-│  area_dance.py :: LiveAudioAnalyzer (PyAudio WASAPI Callback)           │
+│  Aria_dance.py :: LiveAudioAnalyzer (PyAudio WASAPI Callback)           │
 │   └── [Active only during music] -> Bass-band FFT + RMS energy          │
 └──────────────┬────────────────────────┬────────────────────┬────────────┘
                │ Qt Signals             │ Qt Signal          │ Lock-protected
@@ -44,21 +44,21 @@ Area isolates all blocking OS, network, and audio I/O off the main Qt UI thread 
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                      MAIN UI THREAD (aria_bodyv3.py)                    │
 │                                                                         │
-│  [Every 33ms / 30 FPS] AreaCompanion.tick()                             │
+│  [Every 33ms / 30 FPS] AriaCompanion.tick()                             │
 │   ├── Auto-sleep check (Win32 GetLastInputInfo)                         │
 │   ├── Glide interpolation, Free Roam, Active-Window Perching            │
 │   ├── Global cursor tracking + hover petting detection                  │
-│   ├── StretchWaterGuard.update() (1 Hz)       ──► area_wellness.py      │
-│   ├── DanceEngine.step()                      ──► area_dance.py         │
-│   ├── LifeEngine.step()                       ──► area_life.py          │
-│   ├── InteractEngine.step()                   ──► area_interact.py      │
-│   ├── AreaAnim.step() (springs, blinking, gusts, particles)             │
+│   ├── StretchWaterGuard.update() (1 Hz)       ──► Aria_wellness.py      │
+│   ├── DanceEngine.step()                      ──► Aria_dance.py         │
+│   ├── LifeEngine.step()                       ──► Aria_life.py          │
+│   ├── InteractEngine.step()                   ──► Aria_interact.py      │
+│   ├── AriaAnim.step() (springs, blinking, gusts, particles)             │
 │   └── self.update()                           ──► paintEvent()          │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Clean Shutdown
-`app.aboutToQuit` is connected to `area.sensors.stop`, `area.dance.shutdown`, and `area.net_watcher.stop`, ensuring every background thread and audio stream closes cleanly on exit. `signal.signal(signal.SIGINT, signal.SIG_DFL)` allows instant `Ctrl + C` termination from the terminal.
+`app.aboutToQuit` is connected to `Aria.sensors.stop`, `Aria.dance.shutdown`, and `Aria.net_watcher.stop`, ensuring every background thread and audio stream closes cleanly on exit. `signal.signal(signal.SIGINT, signal.SIG_DFL)` allows instant `Ctrl + C` termination from the terminal.
 
 ---
 
@@ -86,31 +86,31 @@ Ambient moods resolve in strict priority order:
 4. **Filtered Song Playing** → `music`
 5. **Default** → `idle`
 
-### B. Song-Only Media Filter (`area_sensors.py`)
+### B. Song-Only Media Filter (`Aria_sensors.py`)
 Zen Browser reports all audible tabs under its Gecko AppUserModelID (`CC3F795055660FC9`) and briefly emits `dur=0s` on track switches. `is_likely_song()` handles this by:
 * Blocking non-music keywords (`lecture`, `tutorial`, `podcast`, `shorts`, etc.).
 * Always passing dedicated music players (`Spotify`, `Apple Music`, `Foobar2000`, etc.).
 * Accepting browser media between **60s and 480s** (1–8 minutes), or longer if matching `LONG_MUSIC_HINTS` (`lofi`, `jukebox`, `playlist`, etc.).
 * Caching non-zero durations per `(title, artist)` so `dur=0s` flickers never interrupt dancing.
 
-### C. Smooth Beat Sync (`area_dance.py`)
+### C. Smooth Beat Sync (`Aria_dance.py`)
 To avoid jittery animations:
-* **Zero-Idle Loopback:** `LiveAudioAnalyzer` only opens the WASAPI loopback stream while Area is actively dancing (and automatically pauses on low battery ≤ 20%).
+* **Zero-Idle Loopback:** `LiveAudioAnalyzer` only opens the WASAPI loopback stream while Aria is actively dancing (and automatically pauses on low battery ≤ 20%).
 * **Monotonic Phase Clock:** `_beat_pos` only advances forward (`dt / period * (1 + phase_nudge)`), so hops never teleport backward.
 * **Median BPM Lock:** Collects the last 10 kick-drum intervals, folds them into **76–152 BPM**, and eases `period` toward the median while applying a gentle ±8% phase nudge.
 * **Energy Pools:** Smooths RMS loudness over ~1.5s to pick between `CALM_MOVES`, `MID_MOVES`, and `HYPE_MOVES`.
 
-### D. Safe Fiery Trash Can (`area_interact.py`)
+### D. Safe Fiery Trash Can (`Aria_interact.py`)
 Drops are handled via Qt's `dragEnterEvent` / `dropEvent` and sent to Windows `shell32.SHFileOperationW` with `FOF_ALLOWUNDO` (always recoverable from the Recycle Bin). Drive roots (`C:\`, `D:\`) and the user's home directory are explicitly protected from accidental drops.
 
 ---
 
 ## 5. Future AI Brain Integration Hook
 
-`AreaCompanion.react_from_ai(payload: dict)` is already wired as a single entry point for any future local (Ollama) or cloud (Gemini) assistant:
+`AriaCompanion.react_from_ai(payload: dict)` is already wired as a single entry point for any future local (Ollama) or cloud (Gemini) assistant:
 
-* **Read Context:** Pass `area.latest_snap` (`SystemSnapshot`) and `area.activity_log` to the model.
-* **Trigger Reactions:** Feed the model's JSON response into `area.react_from_ai(payload)`:
+* **Read Context:** Pass `Aria.latest_snap` (`SystemSnapshot`) and `Aria.activity_log` to the model.
+* **Trigger Reactions:** Feed the model's JSON response into `Aria.react_from_ai(payload)`:
 
 ```json
 {

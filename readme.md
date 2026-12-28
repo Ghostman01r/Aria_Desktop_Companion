@@ -1,8 +1,8 @@
-# 🔥 Area — Interactive Windows Desktop Flame Companion
+# 🔥 Aria — Interactive Windows Desktop Flame Companion
 
-**Area** is a lightweight, free-roaming desktop companion for Windows built with Python and PySide6. Rendered procedurally with spring physics, morphing eyes, and a 3-tongue dynamic flame, Area reacts to your laptop's hardware, your music, your screenshots, and your daily rhythm—all with minimal CPU overhead and zero AI bloat required.
+**Aria** is a lightweight, free-roaming desktop companion for Windows built with Python and PySide6. Rendered procedurally with spring physics, morphing eyes, and a 3-tongue dynamic flame, Aria reacts to your laptop's hardware, your music, your screenshots, and your daily rhythm—all with minimal CPU overhead and zero AI bloat required.
 
-> **Inspiration & Credit:** Area is heavily inspired by **Faísca**, the flame companion from [**Mac Island & Dock**](https://github.com/cesarkali) by **caliberda** (GPL-3.0). Its procedural flame geometry, 19-point morphing eyes, spring physics, and 11 base dance moves are ported from that project and reimagined here as a standalone, free-roaming Windows desktop companion with new reflexes, custom moves, and tactile desktop interactions.
+> **Inspiration & Credit:** Aria is heavily inspired by **Faísca**, the flame companion from [**Mac Island & Dock**](https://github.com/cesarkali) by **caliberda** (GPL-3.0). Its procedural flame geometry, 19-point morphing eyes, spring physics, and 11 base dance moves are ported from that project and reimagined here as a standalone, free-roaming Windows desktop companion with new reflexes, custom moves, and tactile desktop interactions.
 
 ## ✨ Features
 
@@ -11,9 +11,9 @@
 * **Procedural 3-Tongue Flame:** Smooth quadratic Bézier geometry with organic wind gusts, breathing, and dynamic tip lean when gliding across your screen.
 * **Spring-Physics Tracking:** Eyes dart toward your cursor first while the body follows gently behind, complete with natural blinking and double-blinks.
 * **Tactile Interactions:**
-  * **Hover Petting:** Gently stroke Area with your cursor for squinting happy eyes, rosy cheeks, and rising hearts.
-  * **Poking:** Tap once or twice for giggles and sparks; tap 3 times for a warning; tap 4 times and Area flares red, scolds you, and flees across the desktop.
-  * **Drag & Drop Anywhere:** Pick Area up and place it wherever you like.
+  * **Hover Petting:** Gently stroke Aria with your cursor for squinting happy eyes, rosy cheeks, and rising hearts.
+  * **Poking:** Tap once or twice for giggles and sparks; tap 3 times for a warning; tap 4 times and Aria flares red, scolds you, and flees across the desktop.
+  * **Drag & Drop Anywhere:** Pick Aria up and place it wherever you like.
 
 ### 🎵 Music & Live Beat-Synced Dancing
 
@@ -31,22 +31,22 @@
 * **Time-of-Day Rhythm:** Bright morning flame, warm amber evening glow, and sleepy heavy eyelids with occasional yawns past 10 PM.
 * **Wi-Fi / Hotspot Watcher:** Dims to a confused grey flicker with a floating `?` when internet drops, then bursts with sparks on reconnect.
 * **Micro-Life Quirks:** Occasional idle stretches, 5-spark sneezes, and peeking from the edge of your monitor.
-* **Fiery Trash Can:** Drag any junk file onto Area—its eyes widen with a glowing drop ring, and dropping the file triggers a chomp animation before safely moving it to the **Windows Recycle Bin**.
+* **Fiery Trash Can:** Drag any junk file onto Aria—its eyes widen with a glowing drop ring, and dropping the file triggers a chomp animation before safely moving it to the **Windows Recycle Bin**.
 
 ## 🖱️ Controls & Gestures
 
-Area uses a **tray-only menu** so the desktop flame feels like a living creature rather than a UI widget.
+Aria uses a **tray-only menu** so the desktop flame feels like a living creature rather than a UI widget.
 
 | Input | Action |
 | :--- | :--- |
 | **Left-Click Tray Flame** | Open / hide the dark Control Panel (live vitals, activity log, settings) |
 | **Right-Click Tray Flame** | Open the synced quick menu (Moods, Movement, Cuddle, Quit) |
-| **Left-Drag on Area** | Move Area anywhere on your desktop |
-| **Right-Click on Area** | **Pin / Unpin** Area in place (`Stay Put` ↔ previous roam mode) |
-| **Double-Click on Area** | Toggle **Focus Mode (Cyan Flame)** on/off |
-| **Scroll Wheel over Area** | Resize the flame live (`64 px` – `148 px`) |
-| **Middle-Click on Area** | Instant **Cuddle** (bliss + floating hearts) |
-| **Drag File onto Area** | **Fiery Trash Can** — safely moves the file to the Windows Recycle Bin |
+| **Left-Drag on Aria** | Move Aria anywhere on your desktop |
+| **Right-Click on Aria** | **Pin / Unpin** Aria in place (`Stay Put` ↔ previous roam mode) |
+| **Double-Click on Aria** | Toggle **Focus Mode (Cyan Flame)** on/off |
+| **Scroll Wheel over Aria** | Resize the flame live (`64 px` – `148 px`) |
+| **Middle-Click on Aria** | Instant **Cuddle** (bliss + floating hearts) |
+| **Drag File onto Aria** | **Fiery Trash Can** — safely moves the file to the Windows Recycle Bin |
 
 ## 🚀 Installation & Quick Start
 
@@ -68,41 +68,41 @@ cd <your-repo-name>
 pip install PySide6 psutil winrt-Windows.Media.Control pyaudiowpatch numpy
 ```
 
-*(Note: `pyaudiowpatch` and `numpy` are optional—if omitted, Area still runs cleanly and falls back to a steady 114 BPM dance clock.)*
+*(Note: `pyaudiowpatch` and `numpy` are optional—if omitted, Aria still runs cleanly and falls back to a steady 114 BPM dance clock.)*
 
-### 3. Run Area
+### 3. Run Aria
 
 ```bash
 python aria_bodyv3.py
 ```
 
-All preferences are automatically saved to `area_settings.json` in the project folder.
+All preferences are automatically saved to `Aria_settings.json` in the project folder.
 
 ## 📁 Project Structure
 
 ```text
 Aria_Desktop_companion/
 ├── aria_bodyv3.py          # Main UI loop, flame/eye renderer, physics, tray & Control Panel
-├── area_sensors.py         # Background QThread for battery, CPU/RAM, and WinRT SMTC media
-├── area_dance.py           # 15-move choreography, track-change flourish, WASAPI beat sync
-├── area_wellness.py        # Stretch & Water Guard active-time break tracker
-├── area_screenshot.py      # Debounced clipboard + Screenshots folder watcher & flash FX
-├── area_life.py            # Time-of-day rhythm, Wi-Fi/hotspot watcher, micro-life quirks
-├── area_interact.py        # Fiery Trash Can (Win32 Recycle Bin) & tactile gesture overlays
-├── area_settings.json      # Auto-generated user settings (ignored by git)
-├── AREA_ARCHITECTURE.md    # Detailed technical architecture & developer guide
+├── Aria_sensors.py         # Background QThread for battery, CPU/RAM, and WinRT SMTC media
+├── Aria_dance.py           # 15-move choreography, track-change flourish, WASAPI beat sync
+├── Aria_wellness.py        # Stretch & Water Guard active-time break tracker
+├── Aria_screenshot.py      # Debounced clipboard + Screenshots folder watcher & flash FX
+├── Aria_life.py            # Time-of-day rhythm, Wi-Fi/hotspot watcher, micro-life quirks
+├── Aria_interact.py        # Fiery Trash Can (Win32 Recycle Bin) & tactile gesture overlays
+├── Aria_settings.json      # Auto-generated user settings (ignored by git)
+├── Aria_ARCHITECTURE.md    # Detailed technical architecture & developer guide
 ├── .gitignore              # Ignores cache, virtual envs, and local settings
 └── README.md               # This file
 ```
 
-For a deep dive into how the threads, rendering layers, and physics work together, see [`AREA_ARCHITECTURE.md`](AREA_ARCHITECTURE.md).
+For a deep dive into how the threads, rendering layers, and physics work together, see [`Aria_ARCHITECTURE.md`](Aria_ARCHITECTURE.md).
 
 ## 🛠️ Easy Customization
 
 * **Flame Colors & Moods:** Edit `FLAME_OUT_COLORS`, `FLAME_IN_COLORS`, or `MOOD_LOOKS` in `aria_bodyv3.py`.
-* **Quips & Dialogue:** Edit the `QUIPS` dictionaries in `area_sensors.py`, `area_wellness.py`, `area_screenshot.py`, `area_life.py`, and `area_interact.py`.
-* **Song Filter:** Adjust `MIN_SONG_SECONDS`, `MAX_SONG_SECONDS`, or `NON_MUSIC_KEYWORDS` in `area_sensors.py`.
-* **Custom Dance Moves:** Add a move name to `CALM_MOVES` / `MID_MOVES` / `HYPE_MOVES` and its math in `DanceEngine._eval_move()` inside `area_dance.py`.
+* **Quips & Dialogue:** Edit the `QUIPS` dictionaries in `Aria_sensors.py`, `Aria_wellness.py`, `Aria_screenshot.py`, `Aria_life.py`, and `Aria_interact.py`.
+* **Song Filter:** Adjust `MIN_SONG_SECONDS`, `MAX_SONG_SECONDS`, or `NON_MUSIC_KEYWORDS` in `Aria_sensors.py`.
+* **Custom Dance Moves:** Add a move name to `CALM_MOVES` / `MID_MOVES` / `HYPE_MOVES` and its math in `DanceEngine._eval_move()` inside `Aria_dance.py`.
 
 ## 🗺️ Roadmap
 
