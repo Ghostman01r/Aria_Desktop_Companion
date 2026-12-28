@@ -1,0 +1,5 @@
+PySide6
+psutil
+winrt-Windows.Media.Control
+pyaudiowpatch
+numpy
