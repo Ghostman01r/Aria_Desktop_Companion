@@ -1,7 +1,7 @@
 """
-aria — Passive Life & Environment Module
+Aria — Passive Life & Environment Module
 Combines:
-  #12 Time-of-Day Rhythm (bright morning, warm amber evening, sleepy midnight yawns)
+  #12 Time-of-Day Rhythm (bright morning, warm amber evening 6–10 PM, sleepy yawns 10 PM–6 AM)
   #13 Wi-Fi / Hotspot Watcher (confused grey flicker + '?' offline, sparks on reconnect)
   #15 Micro-Life Quirks (idle stretch, 5-spark sneeze, screen-edge peek)
 """
@@ -32,7 +32,7 @@ def _qcolor(rgb: Tuple[float, float, float], alpha: float) -> QColor:
 
 
 LATE_NIGHT_QUIPS = [
-    "Past 10PM... don't forget to sleep, boss.",
+    "Past 10 PM... don't forget to sleep, boss.",
     "*Yawn* Late night grind? My flame's getting sleepy.",
     "Still awake? Even fire needs a nap sometimes.",
 ]
@@ -115,7 +115,7 @@ class NetWatcher(QThread):
                     self.online = True
                     self.status_changed.emit(True)
 
-            # Sleep 6s in short chunks so quitting aria is instant
+            # Sleep 6s in short chunks so quitting Aria is instant
             for _ in range(24):
                 if not self._running:
                     break
@@ -186,7 +186,7 @@ class LifeEngine:
         return "Late Night"
 
     def trigger_quirk(self, now: float, kind: Optional[str] = None, can_peek: bool = False) -> Optional[str]:
-        """Manually or automatically start a micro-life quirk. Returns 'peek' if aria should edge-peek."""
+        """Manually or automatically start a micro-life quirk. Returns 'peek' if Aria should edge-peek."""
         choices = ["stretch", "sneeze"]
         if can_peek:
             choices.append("peek")
@@ -235,10 +235,10 @@ class LifeEngine:
             hr = self._hour
             if 6 <= hr < 12:          # Morning: lively & bright
                 tgt_glow = 0.09
-            elif 18 <= hr < 24:       # Evening: warm cozy amber
+            elif 18 <= hr < 22:       # Evening (6 PM - 10 PM): warm cozy amber
                 tgt_warm = 0.28
                 tgt_glow = -0.04
-            elif hr >= 22 or hr < 6:        # Late Night: sleepy heavy eyelids
+            elif hr >= 22 or hr < 6:  # Late Night (10 PM - 6 AM): sleepy heavy eyelids
                 tgt_lid = 0.28
                 tgt_glow = -0.14
                 tgt_warm = 0.14
@@ -282,7 +282,6 @@ class LifeEngine:
         glow_delta = self._glow
 
         if offline_active:
-            # Subtle nervous micro-flicker while searching for signal
             glow_delta += math.sin(now * 19.0) * 0.06
             x += math.sin(now * 11.0) * h * 0.008
 
@@ -291,7 +290,6 @@ class LifeEngine:
             if e >= self._quirk_dur:
                 self._quirk = None
             elif self._quirk == "stretch":
-                # Smooth tall upward stretch -> relaxed settle
                 k = math.sin((e / self._quirk_dur) * math.pi)
                 sy = 1.0 + 0.24 * k
                 sx = 1.0 - 0.14 * k
@@ -300,14 +298,12 @@ class LifeEngine:
                 glow_delta += 0.10 * k
             elif self._quirk == "sneeze":
                 if e < 0.48:
-                    # Wind-up inhale (slight lean back & widen eyes)
                     wk = e / 0.48
                     sy = 1.0 + 0.12 * wk
                     sx = 1.0 - 0.08 * wk
                     rot = -0.14 * wk
                     wide_boost = 0.7 * wk
                 else:
-                    # Sudden sneeze burst + 5 sparks
                     if not self._sneeze_burst_done:
                         self._sneeze_burst_done = True
                         event = {
@@ -350,7 +346,7 @@ class LifeEngine:
         h: float,
         now: float,
     ) -> None:
-        """Draws floating '?' above aria when Wi-Fi / hotspot is offline."""
+        """Draws floating '?' above Aria when Wi-Fi / hotspot is offline."""
         if self._offline_blend < 0.05:
             return
         p.save()

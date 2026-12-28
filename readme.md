@@ -73,7 +73,7 @@ pip install PySide6 psutil winrt-Windows.Media.Control pyaudiowpatch numpy
 ### 3. Run Aria
 
 ```bash
-python aria_bodyv3.py
+python aria_body_v3.py
 ```
 
 All preferences are automatically saved to `Aria_settings.json` in the project folder.

@@ -1,6 +1,6 @@
 """
-aria — Free-roaming Windows Desktop Flame Companion
-Body + Tray-Only Menu + Dark Control Panel + Live Windows Reflexes + 15-Move Dance Engine
+Aria — Free-roaming Windows Desktop Flame Companion
+Body + Tray Menu + Dark Bento Control Panel + Live Windows Reflexes + 15-Move Dance Engine
 
 Flame geometry, morphing eyes, mood tinting, and spring physics ported from
 "Mac Island & Dock" by caliberda (https://github.com/cesarkali), GPL-3.0.
@@ -17,7 +17,7 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (
@@ -36,34 +36,52 @@ from PySide6.QtGui import (
     QRadialGradient,
     QTransform,
 )
-from PySide6.QtWidgets import (
-    QApplication,
-    QCheckBox,
-    QComboBox,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QMenu,
-    QPushButton,
-    QSlider,
-    QSystemTrayIcon,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from aria_dance import DanceEngine
-from aria_sensors import ariaSensorWorker, SystemSnapshot
-from aria_wellness import StretchWaterGuard, pick_stretch_quip
-from aria_screenshot import FlashEffect, ScreenshotWatcher, pick_screenshot_quip
-from aria_life import LifeEngine, NetWatcher, OFFLINE_QUIPS, ONLINE_QUIPS       # <-- NEW
 from aria_interact import (
     InteractEngine,
     pick_chomp_quip,
     pick_dizzy_quip,
     send_files_to_recycle_bin,
 )
+from aria_life import LifeEngine, NetWatcher, OFFLINE_QUIPS, ONLINE_QUIPS
+from aria_panel import AriaControlPanel
+from aria_screenshot import FlashEffect, ScreenshotWatcher, pick_screenshot_quip
+from aria_sensors import SystemSnapshot, ariaSensorWorker
+from aria_wellness import StretchWaterGuard, pick_stretch_quip
 
 SETTINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aria_settings.json")
+
+# Single source of truth for all persisted settings.
+# Adding a new setting later = 1 line here + 1 hook (if needed) + 1 row in aria_panel.py.
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "pet_height": 108.0,
+    "roam_mode": "wander",       # "wander", "perch", "stay"
+    "roam_interval": 20.0,
+    "auto_sleep_sec": 0,
+    "show_bubbles": True,
+    "track_cursor": True,
+    "reflex_battery": True,
+    "reflex_load": True,
+    "reflex_music": True,
+    "reflex_beat_sync": True,
+    "reflex_screenshot": True,
+    "reflex_time_rhythm": True,
+    "reflex_wifi": True,
+    "reflex_trash": True,
+    "reflex_quirks": True,
+    "stretch_guard_on": True,
+    "stretch_interval_min": 50,
+}
+
+SETTING_BOUNDS: Dict[str, Tuple[float, float]] = {
+    "pet_height": (64.0, 148.0),
+    "roam_interval": (6.0, 60.0),
+    "stretch_interval_min": (10, 180),
+}
+
+VALID_ROAM_MODES = ("wander", "perch", "stay")
 
 
 def clamp(v: float, lo: float, hi: float) -> float:
@@ -137,7 +155,7 @@ def get_window_title(hwnd: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Look & Mood Parameters
+# Look, Mood & Shared Pose Composition
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -164,6 +182,35 @@ class LookParams:
             cur = getattr(self, k)
             tgt = getattr(target, k)
             setattr(self, k, cur + (tgt - cur) * rate)
+
+
+@dataclass
+class ComposedPose:
+    """Unified transform accumulator across all feature modules (dance, life, interact, future context)."""
+    x: float = 0.0
+    y: float = 0.0
+    sx: float = 1.0
+    sy: float = 1.0
+    rot: float = 0.0
+    flame_lean: float = 0.0
+    glow_delta: float = 0.0
+    happy_boost: float = 0.0
+    wide_boost: float = 0.0
+
+    def combine(self, poses: Iterable[Any]) -> "ComposedPose":
+        for pose in poses:
+            if pose is None:
+                continue
+            self.x += getattr(pose, "x", 0.0)
+            self.y += getattr(pose, "y", 0.0)
+            self.sx *= getattr(pose, "sx", 1.0)
+            self.sy *= getattr(pose, "sy", 1.0)
+            self.rot += getattr(pose, "rot", 0.0)
+            self.flame_lean += getattr(pose, "flame_lean", 0.0)
+            self.glow_delta += getattr(pose, "glow_delta", 0.0) + getattr(pose, "glow_boost", 0.0)
+            self.happy_boost = max(self.happy_boost, getattr(pose, "happy_boost", 0.0))
+            self.wide_boost = max(self.wide_boost, getattr(pose, "wide_boost", 0.0))
+        return self
 
 
 MOOD_LOOKS: Dict[str, LookParams] = {
@@ -231,16 +278,16 @@ def apply_emotion_look(look: LookParams, emotion: str) -> None:
         look.happy = 1.0
         look.glow = 1.15
         look.red = 0.15
-    elif emotion == "hydrate":  
-        look.happy = 1.0        
-        look.cool = 0.0         # <-- NEW (clears cyan Focus tint temporarily)
-        look.warm = 0.30        # <-- NEW (cozy warm orange)
-        look.glow = 1.15        # <-- NEW
-        look.size = 1.06        # <-- NEW
+    elif emotion == "hydrate":
+        look.happy = 1.0
+        look.cool = 0.0
+        look.warm = 0.30
+        look.glow = 1.15
+        look.size = 1.06
 
 
 # ---------------------------------------------------------------------------
-# Particles & Animation State
+# Particles & Core Animation State
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -266,7 +313,7 @@ class Puff:
     steam: bool
 
 
-class ariaAnim:
+class AriaAnim:
     def __init__(self) -> None:
         self.look = MOOD_LOOKS["idle"].copy()
         self.mood = "idle"
@@ -401,7 +448,9 @@ class ariaAnim:
             or self.mood in ("music", "cpu")
         )
         wanted = max(0.32 if not sleepy else 0.15, gust, 1.0 if lively else 0.0)
-        self.flare += (wanted - self.flare) * (1.0 - math.exp(-dt * (10.0 if wanted > self.flare else 7.0)))
+        self.flare += (wanted - self.flare) * (
+            1.0 - math.exp(-dt * (10.0 if wanted > self.flare else 7.0))
+        )
 
         speed = (
             0.45 if sleepy
@@ -460,7 +509,9 @@ def flame_tint(rgb: Tuple[float, float, float], a: LookParams, love: float, edge
     k = rgb_mix(k, (0.32, 0.74, 1.0), min(0.92, a.cool * (0.55 + 0.9 * edge)))
     k = rgb_mix(k, (1.0, 0.58, 0.18), a.warm * 0.3 * edge)
     k = rgb_gray(k, a.sat * 0.92)
-    k = rgb_mix(k, (1.0, 0.27, 0.20), min(0.95, clamp(a.red, 0.0, 1.0) * 1.5) * (0.3 + 0.7 * edge))
+    k = rgb_mix(
+        k, (1.0, 0.27, 0.20), min(0.95, clamp(a.red, 0.0, 1.0) * 1.5) * (0.3 + 0.7 * edge)
+    )
     if love > 0.0:
         k = rgb_mix(k, (1.0, 0.494, 0.714), love * (0.25 + 0.55 * edge))
     return k
@@ -596,538 +647,10 @@ def create_flame_tray_icon() -> QIcon:
 
 
 # ---------------------------------------------------------------------------
-# Dark Settings & Status Panel
+# Free-Roaming Windows Desktop Companion
 # ---------------------------------------------------------------------------
 
-class ariaControlPanel(QWidget):
-    def __init__(self, aria: "ariaCompanion") -> None:
-        super().__init__()
-        self.aria = aria
-        self.setWindowTitle("aria — Control Panel")
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
-        self.setFixedWidth(385)
-        self.setStyleSheet("""
-            QWidget {
-                background-color: #0e0e12;
-                color: #f4f4f5;
-                font-family: 'Segoe UI';
-                font-size: 13px;
-            }
-            QLabel#title {
-                font-size: 20px;
-                font-weight: 700;
-                color: #ffffff;
-            }
-            QLabel#subtitle {
-                font-size: 12px;
-                color: #a1a1aa;
-            }
-            QLabel#section {
-                font-size: 11px;
-                font-weight: 700;
-                color: #71717a;
-                letter-spacing: 0.6px;
-            }
-            QFrame#card {
-                background-color: #16161c;
-                border: 1px solid #27272f;
-                border-radius: 12px;
-            }
-            QPushButton {
-                background-color: #1c1c24;
-                color: #f4f4f5;
-                border: 1px solid #2e2e38;
-                border-radius: 9px;
-                padding: 8px 12px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #262632;
-                border-color: #4b4b5c;
-            }
-            QPushButton#primary {
-                background-color: #f97316;
-                color: #0e0e12;
-                border: none;
-            }
-            QPushButton#primary:hover {
-                background-color: #fb923c;
-            }
-            QComboBox {
-                background-color: #1c1c24;
-                border: 1px solid #2e2e38;
-                border-radius: 8px;
-                padding: 6px 10px;
-                color: #f4f4f5;
-            }
-            QComboBox::drop-down {
-                border: none;
-                width: 24px;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #18181f;
-                color: #f4f4f5;
-                selection-background-color: #2e2e3d;
-                border: 1px solid #3f3f4e;
-            }
-            QSlider::groove:horizontal {
-                height: 6px;
-                background: #272730;
-                border-radius: 3px;
-            }
-            QSlider::handle:horizontal {
-                background: #fb923c;
-                width: 14px;
-                height: 14px;
-                margin: -4px 0;
-                border-radius: 7px;
-            }
-            QCheckBox {
-                spacing: 8px;
-                color: #e4e4e7;
-            }
-        """)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(12)
-
-        header_row = QHBoxLayout()
-        title_box = QVBoxLayout()
-        title_box.setSpacing(2)
-        title = QLabel("aria")
-        title.setObjectName("title")
-        self.status_label = QLabel("Idle · Ready on your desktop")
-        self.status_label.setObjectName("subtitle")
-        title_box.addWidget(title)
-        title_box.addWidget(self.status_label)
-        header_row.addLayout(title_box)
-        header_row.addStretch()
-
-        test_btn = QPushButton("Say Hi")
-        test_btn.setObjectName("primary")
-        test_btn.clicked.connect(self._test_speech)
-        header_row.addWidget(test_btn)
-        root.addLayout(header_row)
-
-        log_card = QFrame()
-        log_card.setObjectName("card")
-        log_layout = QVBoxLayout(log_card)
-        log_layout.setContentsMargins(12, 10, 12, 10)
-        log_layout.setSpacing(4)
-        log_hdr = QLabel("RECENT ACTIVITY")
-        log_hdr.setObjectName("section")
-        log_layout.addWidget(log_hdr)
-
-        self.log_labels: List[QLabel] = []
-        for _ in range(4):
-            lbl = QLabel("—")
-            lbl.setStyleSheet("color: #a1a1aa; font-size: 12px;")
-            log_layout.addWidget(lbl)
-            self.log_labels.append(lbl)
-        root.addWidget(log_card)
-
-        action_row = QHBoxLayout()
-        action_row.setSpacing(8)
-        cuddle_btn = QPushButton("Cuddle")
-        cuddle_btn.clicked.connect(self.aria.trigger_cuddle)
-        self.sleep_btn = QPushButton("Sleep")
-        self.sleep_btn.clicked.connect(self._toggle_sleep)
-        zip_btn = QPushButton("Zip")
-        zip_btn.clicked.connect(lambda: (self.aria.flee_cursor(), self.aria.log_event("Zipped across desktop")))
-        action_row.addWidget(cuddle_btn)
-        action_row.addWidget(self.sleep_btn)
-        action_row.addWidget(zip_btn)
-        root.addLayout(action_row)
-
-        settings_card = QFrame()
-        settings_card.setObjectName("card")
-        sl = QVBoxLayout(settings_card)
-        sl.setContentsMargins(12, 12, 12, 12)
-        sl.setSpacing(10)
-
-        sec = QLabel("BEHAVIOR & APPEARANCE")
-        sec.setObjectName("section")
-        sl.addWidget(sec)
-
-        move_row = QHBoxLayout()
-        move_row.addWidget(QLabel("Movement"))
-        self.move_combo = QComboBox()
-        self.move_combo.addItem("Free Roam", "wander")
-        self.move_combo.addItem("Perch on Active Window", "perch")
-        self.move_combo.addItem("Stay Put", "stay")
-        self.move_combo.currentIndexChanged.connect(self._on_move_changed)
-        move_row.addWidget(self.move_combo, 1)
-        sl.addLayout(move_row)
-
-        mood_row = QHBoxLayout()
-        mood_row.addWidget(QLabel("Mood"))
-        self.mood_combo = QComboBox()
-        for label, key in [
-            ("Idle (Auto Reflexes)", "idle"),
-            ("Focus (Cyan · Locked)", "focus"),
-            ("Music Dance", "music"),
-            ("CPU Overworked", "cpu"),
-            ("Tired / Low Battery", "tired"),
-            ("Sleep (Locked)", "sleep"),
-        ]:
-            self.mood_combo.addItem(label, key)
-        self.mood_combo.currentIndexChanged.connect(self._on_mood_changed)
-        mood_row.addWidget(self.mood_combo, 1)
-        sl.addLayout(mood_row)
-
-        size_hdr = QHBoxLayout()
-        size_hdr.addWidget(QLabel("Flame Size"))
-        self.size_val = QLabel("108 px")
-        self.size_val.setStyleSheet("color: #a1a1aa;")
-        size_hdr.addStretch()
-        size_hdr.addWidget(self.size_val)
-        sl.addLayout(size_hdr)
-
-        self.size_slider = QSlider(Qt.Horizontal)
-        self.size_slider.setRange(64, 148)
-        self.size_slider.valueChanged.connect(self._on_size_changed)
-        sl.addWidget(self.size_slider)
-
-        roam_hdr = QHBoxLayout()
-        roam_hdr.addWidget(QLabel("Free Roam Interval"))
-        self.roam_val = QLabel("20 s")
-        self.roam_val.setStyleSheet("color: #a1a1aa;")
-        roam_hdr.addStretch()
-        roam_hdr.addWidget(self.roam_val)
-        sl.addLayout(roam_hdr)
-
-        self.roam_slider = QSlider(Qt.Horizontal)
-        self.roam_slider.setRange(6, 60)
-        self.roam_slider.valueChanged.connect(self._on_roam_interval_changed)
-        sl.addWidget(self.roam_slider)
-
-        idle_row = QHBoxLayout()
-        idle_row.addWidget(QLabel("Auto-Sleep (Idle)"))
-        self.idle_combo = QComboBox()
-        self.idle_combo.addItem("Off", 0)
-        self.idle_combo.addItem("1 minute", 60)
-        self.idle_combo.addItem("3 minutes", 180)
-        self.idle_combo.addItem("5 minutes", 300)
-        self.idle_combo.currentIndexChanged.connect(self._on_idle_changed)
-        idle_row.addWidget(self.idle_combo, 1)
-        sl.addLayout(idle_row)
-
-        self.bubble_cb = QCheckBox("Show speech bubbles")
-        self.bubble_cb.toggled.connect(self._on_bubbles_toggled)
-        sl.addWidget(self.bubble_cb)
-
-        self.track_cb = QCheckBox("Eyes follow cursor & hover petting")
-        self.track_cb.toggled.connect(self._on_track_toggled)
-        sl.addWidget(self.track_cb)
-
-        reflex_sec = QLabel("SYSTEM REFLEXES")
-        reflex_sec.setObjectName("section")
-        sl.addWidget(reflex_sec)
-
-        self.vitals_label = QLabel("Bat: —  ·  CPU: —  ·  RAM: —")
-        self.vitals_label.setStyleSheet("color: #fb923c; font-size: 12px; font-weight: 600;")
-        sl.addWidget(self.vitals_label)
-
-        self.reflex_bat_cb = QCheckBox("React to battery & charger")
-        self.reflex_bat_cb.toggled.connect(lambda c: self._set_reflex("battery", c))
-        sl.addWidget(self.reflex_bat_cb)
-
-        self.reflex_load_cb = QCheckBox("React to high CPU / RAM load")
-        self.reflex_load_cb.toggled.connect(lambda c: self._set_reflex("load", c))
-        sl.addWidget(self.reflex_load_cb)
-
-        self.reflex_music_cb = QCheckBox("Dance when music plays (Zen & media)")
-        self.reflex_music_cb.toggled.connect(lambda c: self._set_reflex("music", c))
-        sl.addWidget(self.reflex_music_cb)
-
-        self.reflex_beat_cb = QCheckBox("Sync dance to live beat & energy")          # <-- NEW
-        self.reflex_beat_cb.toggled.connect(lambda c: self._set_reflex("beat", c))   # <-- NEW
-        sl.addWidget(self.reflex_beat_cb)                                            # <-- NEW
-
-        self.beat_status_label = QLabel("Audio sync: Standby (0% CPU)")              # <-- NEW
-        self.beat_status_label.setStyleSheet("color: #a1a1aa; font-size: 11px;")     # <-- NEW
-        sl.addWidget(self.beat_status_label)
-
-        shot_row = QHBoxLayout()                                                # <-- NEW
-        self.reflex_shot_cb = QCheckBox("React to screenshots (Win+Shift+S)")   # <-- NEW
-        self.reflex_shot_cb.toggled.connect(                                    # <-- NEW
-            lambda c: self._set_reflex("screenshot", c)                         # <-- NEW
-        )                                                                       # <-- NEW
-        shot_row.addWidget(self.reflex_shot_cb, 1)                              # <-- NEW
-        test_shot_btn = QPushButton("Test")                                     # <-- NEW
-        test_shot_btn.setFixedWidth(60)                                         # <-- NEW
-        test_shot_btn.clicked.connect(                                          # <-- NEW
-            lambda: self.aria._on_screenshot_taken("test")                      # <-- NEW
-        )                                                                       # <-- NEW
-        shot_row.addWidget(test_shot_btn)                                       # <-- NEW
-        sl.addLayout(shot_row)                                                  # <-- NEW
-
-        # Stretch & Water Guard Section                                          # <-- NEW
-        stretch_sec = QLabel("STRETCH & WATER GUARD")                            # <-- NEW
-        stretch_sec.setObjectName("section")                                     # <-- NEW
-        sl.addWidget(stretch_sec)                                                # <-- NEW
-
-        self.stretch_cb = QCheckBox("Remind me to stretch & drink water")        # <-- NEW
-        self.stretch_cb.toggled.connect(self._on_stretch_toggled)                # <-- NEW
-        sl.addWidget(self.stretch_cb)                                            # <-- NEW
-
-        stretch_row = QHBoxLayout()                                              # <-- NEW
-        stretch_row.addWidget(QLabel("Break every"))                             # <-- NEW
-        self.stretch_combo = QComboBox()                                         # <-- NEW
-        for mins in (25, 45, 50, 60, 90):                                        # <-- NEW
-            self.stretch_combo.addItem(f"{mins} min", mins)                      # <-- NEW
-        self.stretch_combo.currentIndexChanged.connect(                          # <-- NEW
-            self._on_stretch_interval_changed                                    # <-- NEW
-        )                                                                        # <-- NEW
-        stretch_row.addWidget(self.stretch_combo, 1)                             # <-- NEW
-
-        test_stretch_btn = QPushButton("Test")                                   # <-- NEW
-        test_stretch_btn.setFixedWidth(60)                                       # <-- NEW
-        test_stretch_btn.clicked.connect(                                        # <-- NEW
-            lambda: self.aria.trigger_stretch_reminder(is_test=True)             # <-- NEW
-        )                                                                        # <-- NEW
-        stretch_row.addWidget(test_stretch_btn)                                  # <-- NEW
-        sl.addLayout(stretch_row)                                                # <-- NEW
-
-        self.streak_label = QLabel("Active streak: 0m / 50m")                    # <-- NEW
-        self.streak_label.setStyleSheet("color: #a1a1aa; font-size: 12px;")      # <-- NEW
-        sl.addWidget(self.streak_label)
-
-        # Life & Tactile Controls (compact 2-row grid)                          # <-- NEW
-        life_sec = QLabel("LIFE & INTERACTIONS")                                # <-- NEW
-        life_sec.setObjectName("section")                                       # <-- NEW
-        sl.addWidget(life_sec)                                                  # <-- NEW
-
-        life_r1 = QHBoxLayout()                                                 # <-- NEW
-        self.reflex_time_cb = QCheckBox("Time-of-day")                          # <-- NEW
-        self.reflex_time_cb.toggled.connect(lambda c: self._set_reflex("time", c))  # <-- NEW
-        self.reflex_wifi_cb = QCheckBox("Wi-Fi watch")                          # <-- NEW
-        self.reflex_wifi_cb.toggled.connect(lambda c: self._set_reflex("wifi", c))  # <-- NEW
-        life_r1.addWidget(self.reflex_time_cb)                                  # <-- NEW
-        life_r1.addWidget(self.reflex_wifi_cb)                                  # <-- NEW
-        sl.addLayout(life_r1)                                                   # <-- NEW
-
-        life_r2 = QHBoxLayout()                                                 # <-- NEW
-        self.reflex_trash_cb = QCheckBox("Trash drop")                          # <-- NEW
-        self.reflex_trash_cb.toggled.connect(lambda c: self._set_reflex("trash", c))  # <-- NEW
-        self.reflex_quirks_cb = QCheckBox("Idle quirks")                        # <-- NEW
-        self.reflex_quirks_cb.toggled.connect(lambda c: self._set_reflex("quirks", c))  # <-- NEW
-        quirk_btn = QPushButton("Quirk")                                        # <-- NEW
-        quirk_btn.setFixedWidth(58)                                             # <-- NEW
-        quirk_btn.clicked.connect(self.aria.trigger_test_quirk)                 # <-- NEW
-        life_r2.addWidget(self.reflex_trash_cb)                                 # <-- NEW
-        life_r2.addWidget(self.reflex_quirks_cb)                                # <-- NEW
-        life_r2.addWidget(quirk_btn)                                            # <-- NEW
-        sl.addLayout(life_r2)                                                   # <-- NEW
-
-        gestures_hint = QLabel("Right-click: Pin · Shift+Click: Focus · Shake: Dizzy · Scroll: Size · Mid: Cuddle")  # <-- NEW
-        gestures_hint.setStyleSheet("color: #71717a; font-size: 11px;")         # <-- NEW
-        sl.addWidget(gestures_hint)                                             # <-- NEW
-
-        root.addWidget(settings_card)
-
-        footer = QHBoxLayout()
-        hide_btn = QPushButton("Hide Panel")
-        hide_btn.clicked.connect(self.hide)
-        quit_btn = QPushButton("Quit aria")
-        quit_btn.setStyleSheet("color: #fca5a5;")
-        quit_btn.clicked.connect(QApplication.quit)
-        footer.addWidget(hide_btn)
-        footer.addWidget(quit_btn)
-        root.addLayout(footer)
-
-        self.sync_from_aria()
-
-    def sync_from_aria(self) -> None:
-        self._syncing = True
-        try:
-            idx = self.move_combo.findData(self.aria.roam_mode)
-            if idx >= 0:
-                self.move_combo.setCurrentIndex(idx)
-
-            midx = self.mood_combo.findData(self.aria.anim.mood)
-            if midx >= 0:
-                self.mood_combo.setCurrentIndex(midx)
-
-            self.size_slider.setValue(int(self.aria.pet_height))
-            self.size_val.setText(f"{int(self.aria.pet_height)} px")
-
-            self.roam_slider.setValue(int(self.aria.roam_interval))
-            self.roam_val.setText(f"{int(self.aria.roam_interval)} s")
-
-            iidx = self.idle_combo.findData(int(self.aria.auto_sleep_sec))
-            if iidx >= 0:
-                self.idle_combo.setCurrentIndex(iidx)
-
-            self.bubble_cb.setChecked(self.aria.show_bubbles)
-            self.track_cb.setChecked(self.aria.track_cursor)
-
-            self.reflex_bat_cb.setChecked(self.aria.reflex_battery)
-            self.reflex_load_cb.setChecked(self.aria.reflex_load)
-            self.reflex_music_cb.setChecked(self.aria.reflex_music)
-            self.reflex_beat_cb.setChecked(self.aria.reflex_beat_sync)               # <-- NEW
-            self.beat_status_label.setText(self.aria.dance.status_text())
-            self.reflex_shot_cb.setChecked(self.aria.reflex_screenshot)
-            self.reflex_time_cb.setChecked(self.aria.reflex_time_rhythm)        # <-- NEW
-            self.reflex_wifi_cb.setChecked(self.aria.reflex_wifi)               # <-- NEW
-            self.reflex_trash_cb.setChecked(self.aria.reflex_trash)             # <-- NEW
-            self.reflex_quirks_cb.setChecked(self.aria.reflex_quirks)
-            self.stretch_cb.setChecked(self.aria.stretch_guard_on)               # <-- NEW
-            sidx = self.stretch_combo.findData(self.aria.stretch_interval_min)   # <-- NEW
-            if sidx >= 0:                                                        # <-- NEW
-                self.stretch_combo.setCurrentIndex(sidx)                         # <-- NEW
-            self.streak_label.setText(self.aria.stretch_guard.status_text())
-
-            snap = self.aria.latest_snap
-            bat_str = (
-                f"{snap.battery_pct}%{'⚡' if snap.plugged else ''}"
-                if snap.battery_pct is not None
-                else "AC"
-            )
-            music_str = f" · ♪ {snap.media_app}" if snap.music_playing else ""
-            self.vitals_label.setText(
-                f"Bat: {bat_str}  ·  CPU: {int(snap.cpu_pct)}%  ·  RAM: {int(snap.ram_pct)}%{music_str}"
-            )
-
-            is_sleep = self.aria.anim.mood == "sleep"
-            self.sleep_btn.setText("Wake Up" if is_sleep else "Sleep")
-            mode_names = {"wander": "Free Roam", "perch": "Perching", "stay": "Stay Put"}
-            self.status_label.setText(
-                f"{self.aria.anim.mood.capitalize()} · {mode_names.get(self.aria.roam_mode, 'Active')}"
-            )
-
-            logs = self.aria.activity_log[-4:][::-1]
-            for i, lbl in enumerate(self.log_labels):
-                if i < len(logs):
-                    lbl.setText(logs[i])
-                    lbl.setStyleSheet(
-                        "color: #e4e4e7; font-size: 12px;" if i == 0 else "color: #71717a; font-size: 12px;"
-                    )
-                else:
-                    lbl.setText("—")
-                    lbl.setStyleSheet("color: #3f3f46; font-size: 12px;")
-        finally:
-            self._syncing = False
-
-    def _test_speech(self) -> None:
-        self.aria.react_from_ai({
-            "emotion": "proud",
-            "speech": "Speech bubbles are loud and clear, boss!",
-            "duration": 4.5,
-        })
-
-    def _toggle_sleep(self) -> None:
-        if self.aria.anim.mood == "sleep":
-            self.aria.wake_up("Woken from panel")
-        else:
-            self.aria.set_mood("sleep", log_note="Went to sleep")
-
-    def _on_move_changed(self) -> None:
-        if getattr(self, "_syncing", False):
-            return
-        self.aria.set_roam_mode(self.move_combo.currentData())
-
-    def _on_mood_changed(self) -> None:
-        if getattr(self, "_syncing", False):
-            return
-        self.aria.set_mood(self.mood_combo.currentData())
-
-    def _on_size_changed(self, val: int) -> None:
-        self.size_val.setText(f"{val} px")
-        if getattr(self, "_syncing", False):
-            return
-        self.aria.pet_height = float(val)
-        self.aria.save_settings()
-
-    def _on_roam_interval_changed(self, val: int) -> None:
-        self.roam_val.setText(f"{val} s")
-        if getattr(self, "_syncing", False):
-            return
-        self.aria.roam_interval = float(val)
-        self.aria.next_wander_at = time.perf_counter() + float(val)
-        self.aria.save_settings()
-
-    def _on_idle_changed(self) -> None:
-        if getattr(self, "_syncing", False):
-            return
-        self.aria.auto_sleep_sec = int(self.idle_combo.currentData())
-        self.aria.save_settings()
-
-    def _on_bubbles_toggled(self, checked: bool) -> None:
-        if getattr(self, "_syncing", False):
-            return
-        self.aria.show_bubbles = checked
-        if not checked:
-            self.aria.speech_text = ""
-        self.aria.save_settings()
-
-    def _on_track_toggled(self, checked: bool) -> None:
-        if getattr(self, "_syncing", False):
-            return
-        self.aria.track_cursor = checked
-        self.aria.save_settings()
-
-    def _set_reflex(self, kind: str, checked: bool) -> None:
-        if getattr(self, "_syncing", False):
-            return
-        if kind == "battery":
-            self.aria.reflex_battery = checked
-            self.aria.sensors.enable_battery = checked
-        elif kind == "load":
-            self.aria.reflex_load = checked
-            self.aria.sensors.enable_load = checked
-        elif kind == "music":
-            self.aria.reflex_music = checked
-            self.aria.sensors.enable_music = checked
-        elif kind == "beat":                                                         # <-- NEW
-            self.aria.reflex_beat_sync = checked                                     # <-- NEW
-            self.aria.dance.set_beat_sync_enabled(checked)                           # <-- NEW
-            self.beat_status_label.setText(self.aria.dance.status_text())
-        elif kind == "screenshot":                                      # <-- NEW
-            self.aria.reflex_screenshot = checked                       # <-- NEW
-            self.aria.screenshot_watcher.enabled = checked
-        elif kind == "time":                                                    # <-- NEW
-            self.aria.reflex_time_rhythm = checked                              # <-- NEW
-            self.aria.life.enable_time_rhythm = checked                         # <-- NEW
-        elif kind == "wifi":                                                    # <-- NEW
-            self.aria.reflex_wifi = checked                                     # <-- NEW
-            self.aria.life.enable_wifi = checked                                # <-- NEW
-            self.aria.net_watcher.enabled = checked                             # <-- NEW
-        elif kind == "trash":                                                   # <-- NEW
-            self.aria.reflex_trash = checked                                    # <-- NEW
-            self.aria.interact.trash_enabled = checked                          # <-- NEW
-        elif kind == "quirks":                                                  # <-- NEW
-            self.aria.reflex_quirks = checked                                   # <-- NEW
-            self.aria.life.enable_quirks = checked
-        self.aria.save_settings()
-
-    def _on_stretch_toggled(self, checked: bool) -> None:                        # <-- NEW
-        if getattr(self, "_syncing", False):                                     
-            return                                                               # <-- NEW
-        self.aria.stretch_guard_on = checked                                     # <-- NEW
-        self.aria.stretch_guard.enabled = checked                                # <-- NEW
-        if not checked:                                                          # <-- NEW
-            self.aria.stretch_guard.reset()                                      # <-- NEW
-        self.aria.save_settings()                                                # <-- NEW
-        self.streak_label.setText(self.aria.stretch_guard.status_text())         # <-- NEW
-
-    def _on_stretch_interval_changed(self) -> None:                              # <-- NEW
-        if getattr(self, "_syncing", False):                                     # <-- NEW
-            return                                                               # <-- NEW
-        mins = int(self.stretch_combo.currentData())                             # <-- NEW
-        self.aria.stretch_interval_min = mins                                    # <-- NEW
-        self.aria.stretch_guard.set_interval_minutes(mins)                       # <-- NEW
-        self.aria.stretch_guard.reset()                                          # <-- NEW
-        self.aria.save_settings()                                                # <-- NEW
-        self.aria.log_event(f"Break timer set to {mins} min")
-
-
-# ---------------------------------------------------------------------------
-# Free-Roaming Windows Desktop Widget
-# ---------------------------------------------------------------------------
-
-class ariaCompanion(QWidget):
+class AriaCompanion(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowFlags(
@@ -1138,82 +661,58 @@ class ariaCompanion(QWidget):
         self.setAcceptDrops(True)
         self.setFixedSize(340, 300)
 
-        self.anim = ariaAnim()
-        self.dance = DanceEngine(bpm=114.0)
-        self.dance_pose = self.dance.idle_pose()
-        self.flash_fx = FlashEffect()
+        self.anim = AriaAnim()
         self.heart_path = build_heart_path()
         self.center = QPointF(170.0, 212.0)
 
-        # Configurable settings (defaults before JSON load)
-        self.pet_height = 108.0
-        self.roam_mode = "wander"  # "wander", "perch", "stay"
-        self.roam_interval = 20.0
-        self.auto_sleep_sec = 0
-        self.show_bubbles = True
-        self.track_cursor = True
-        self.reflex_battery = True
-        self.reflex_load = True
-        self.reflex_music = True
-        self.reflex_beat_sync = True
-        self.reflex_screenshot = True
-        self.reflex_time_rhythm = True               # <-- NEW (#12)
-        self.reflex_wifi = True                      # <-- NEW (#13)
-        self.reflex_trash = True                     # <-- NEW (#14)
-        self.reflex_quirks = True                    # <-- NEW (#15)
+        # Central config dictionary (loaded automatically from aria_settings.json)
+        self.cfg: Dict[str, Any] = dict(DEFAULT_SETTINGS)
         self.prev_roam_mode = "wander"
-        self.stretch_guard_on = True      # <-- NEW (default before load_settings)
-        self.stretch_interval_min = 50
         self.load_settings()
 
-        # Life (#12, #13, #15) & Interaction (#14, #16) Engines           # <-- NEW
-        self.life = LifeEngine(                                         # <-- NEW
-            enable_time_rhythm=self.reflex_time_rhythm,                 # <-- NEW
-            enable_wifi=self.reflex_wifi,                               # <-- NEW
-            enable_quirks=self.reflex_quirks,                           # <-- NEW
-        )                                                               # <-- NEW
-        self.life_pose = self.life.step(                                # <-- NEW
-            time.perf_counter(), 0.016, self.pet_height,                # <-- NEW
-            "idle", self.roam_mode, True, 0.0                           # <-- NEW
-        )[0]                                                            # <-- NEW
-        self.interact = InteractEngine(trash_enabled=self.reflex_trash) # <-- NEW
-        self.interact_pose = self.interact.step(                        # <-- NEW
-            time.perf_counter(), 0.016, self.pet_height                 # <-- NEW
-        )                                                               # <-- NEW
-        self._ignore_next_release = False                               # <-- NEW (#16 double-click)
-        self._peek_return_pos: Optional[QPointF] = None                 # <-- NEW (#15 edge peek)
-        self._peek_until = 0.0                                          # <-- NEW (#15 edge peek)
-        self._save_timer = QTimer(self)                                 # <-- NEW (#16 scroll resize)
-        self._save_timer.setSingleShot(True)                            # <-- NEW
-        self._save_timer.setInterval(400)                               # <-- NEW
-        self._save_timer.timeout.connect(self.save_settings)            # <-- NEW
+        # Debounced settings save (for scroll resize / sliders)
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(400)
+        self._save_timer.timeout.connect(self.save_settings)
 
-        self.net_watcher = NetWatcher(enabled=self.reflex_wifi, parent=self)  # <-- NEW (#13)
-        self.net_watcher.status_changed.connect(self._on_net_status_changed)  # <-- NEW (#13)
-        self.net_watcher.start()
-
-        # Dance Engine Beat Sync (after load_settings so it gets your saved reflex_beat_sync)
-        self.dance.set_beat_sync_enabled(self.reflex_beat_sync)  # <-- NEW
+        # Feature Modules
+        now = time.perf_counter()
+        self.dance = DanceEngine(bpm=114.0, beat_sync=self.cfg["reflex_beat_sync"])
+        self.dance_pose = self.dance.idle_pose()
         self.last_song_title = ""
 
-        # Screenshot Watcher (created AFTER load_settings so it gets your saved reflex_screenshot)
-        self.screenshot_watcher = ScreenshotWatcher(                    # <-- NEW
-            enabled=self.reflex_screenshot, parent=self                 # <-- NEW
-        )                                                               # <-- NEW
-        self.screenshot_watcher.screenshot_taken.connect(               # <-- NEW
-            self._on_screenshot_taken                                   # <-- NEW
+        self.flash_fx = FlashEffect()
+        self.screenshot_watcher = ScreenshotWatcher(
+            enabled=self.cfg["reflex_screenshot"], parent=self
         )
+        self.screenshot_watcher.screenshot_taken.connect(self._on_screenshot_taken)
 
-        # Stretch & Water Guard (created AFTER load_settings so it gets your saved interval)
-        self.stretch_guard = StretchWaterGuard(             # <-- NEW
-            interval_min=self.stretch_interval_min,         # <-- NEW
-            enabled=self.stretch_guard_on,                  # <-- NEW
-        )                                                   # <-- NEW
-        self.last_guard_check = time.perf_counter()
+        self.stretch_guard = StretchWaterGuard(
+            interval_min=self.cfg["stretch_interval_min"],
+            enabled=self.cfg["stretch_guard_on"],
+        )
+        self.last_guard_check = now
+
+        self.life = LifeEngine(
+            enable_time_rhythm=self.cfg["reflex_time_rhythm"],
+            enable_wifi=self.cfg["reflex_wifi"],
+            enable_quirks=self.cfg["reflex_quirks"],
+        )
+        self.life_pose = self.life.step(
+            now, 0.016, self.cfg["pet_height"], "idle", self.cfg["roam_mode"], True, 0.0
+        )[0]
+
+        self.interact = InteractEngine(trash_enabled=self.cfg["reflex_trash"])
+        self.interact_pose = self.interact.step(now, 0.016, self.cfg["pet_height"])
+
+        self.net_watcher = NetWatcher(enabled=self.cfg["reflex_wifi"], parent=self)
+        self.net_watcher.status_changed.connect(self._on_net_status_changed)
+        self.net_watcher.start()
 
         # Status & log
         self.activity_log: List[str] = []
-        self.panel: Optional[ariaControlPanel] = None
+        self.panel: Optional[AriaControlPanel] = None
         self.last_pet_log = 0.0
         self.auto_slept = False
         self.manual_mood_lock = False
@@ -1228,9 +727,11 @@ class ariaCompanion(QWidget):
         self.glide_target = QPointF(0, 0)
         self.glide_t0 = 0.0
         self.glide_dur = 0.0
-        self.next_wander_at = time.perf_counter() + self.roam_interval
+        self.next_wander_at = now + self.cfg["roam_interval"]
         self.last_perch_check = 0.0
         self.last_perched_title = ""
+        self._peek_return_pos: Optional[QPointF] = None
+        self._peek_until = 0.0
 
         # Mouse interaction
         self.dragging = False
@@ -1238,7 +739,7 @@ class ariaCompanion(QWidget):
         self.press_global = QPoint()
         self.tap_times: List[float] = []
         self.last_cursor = QCursor.pos()
-        self.last_frame = time.perf_counter()
+        self.last_frame = now
 
         # Start in bottom-right above taskbar
         screen = QGuiApplication.primaryScreen().availableGeometry()
@@ -1246,25 +747,42 @@ class ariaCompanion(QWidget):
         start_y = screen.bottom() - self.height() + 34
         self.move(start_x, start_y)
 
-        # System Tray Icon (only place menu opens)
+        # System Tray Icon (only place context menu opens)
         self.tray = QSystemTrayIcon(create_flame_tray_icon(), self)
-        self.tray.setToolTip("aria — Left-click for Panel, Right-click for Menu")
+        self.tray.setToolTip("Aria — Left-click for Panel, Right-click for Menu")
         self.tray.activated.connect(self._on_tray_activated)
         self.tray_menu = QMenu(self)
         self.tray_menu.aboutToShow.connect(self._refresh_tray_menu)
         self.tray.setContextMenu(self.tray_menu)
         self.tray.show()
 
-        self.log_event("aria woke up on your desktop")
-
         # Background Windows Sensor Thread
         self.sensors = ariaSensorWorker(cpu_limit=85, ram_limit=88, low_battery=20, parent=self)
-        self.sensors.enable_battery = self.reflex_battery
-        self.sensors.enable_load = self.reflex_load
-        self.sensors.enable_music = self.reflex_music
+        self.sensors.enable_battery = self.cfg["reflex_battery"]
+        self.sensors.enable_load = self.cfg["reflex_load"]
+        self.sensors.enable_music = self.cfg["reflex_music"]
         self.sensors.snapshot_updated.connect(self._on_sensor_snapshot)
         self.sensors.reflex_triggered.connect(self._on_sensor_reflex)
         self.sensors.start()
+
+        # Single-point setting-to-module hook registry
+        self._setting_hooks: Dict[str, Callable[[Any], None]] = {
+            "roam_interval": self._hook_roam_interval,
+            "show_bubbles": self._hook_show_bubbles,
+            "reflex_battery": lambda v: setattr(self.sensors, "enable_battery", v),
+            "reflex_load": lambda v: setattr(self.sensors, "enable_load", v),
+            "reflex_music": lambda v: setattr(self.sensors, "enable_music", v),
+            "reflex_beat_sync": self.dance.set_beat_sync_enabled,
+            "reflex_screenshot": lambda v: setattr(self.screenshot_watcher, "enabled", v),
+            "reflex_time_rhythm": lambda v: setattr(self.life, "enable_time_rhythm", v),
+            "reflex_wifi": self._hook_wifi,
+            "reflex_trash": lambda v: setattr(self.interact, "trash_enabled", v),
+            "reflex_quirks": lambda v: setattr(self.life, "enable_quirks", v),
+            "stretch_guard_on": self._hook_stretch_on,
+            "stretch_interval_min": self._hook_stretch_interval,
+        }
+
+        self.log_event("Aria woke up on your desktop")
 
         # 30 FPS animation loop
         self.timer = QTimer(self)
@@ -1275,69 +793,104 @@ class ariaCompanion(QWidget):
             900,
             lambda: self.react_from_ai({
                 "emotion": "smile",
-                "speech": "aria online! Click the tray flame anytime for settings.",
+                "speech": "Aria online! Click the tray flame anytime for settings.",
                 "duration": 5.0,
             }),
         )
 
     # -----------------------------------------------------------------------
-    # Settings Persistence & Activity Log
+    # Centralized Config & Setting Hooks
     # -----------------------------------------------------------------------
+    def _coerce_setting(self, key: str, value: Any) -> Any:
+        default = DEFAULT_SETTINGS[key]
+        if isinstance(default, bool):
+            val = bool(value)
+        elif isinstance(default, int):
+            val = int(value)
+        elif isinstance(default, float):
+            val = float(value)
+        else:
+            val = str(value)
+
+        if key in SETTING_BOUNDS:
+            lo, hi = SETTING_BOUNDS[key]
+            val = type(default)(clamp(val, lo, hi))
+        if key == "roam_mode" and val not in VALID_ROAM_MODES:
+            val = default
+        return val
+
     def load_settings(self) -> None:
         if not os.path.exists(SETTINGS_PATH):
             return
         try:
             with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            self.pet_height = clamp(float(data.get("pet_height", 108.0)), 64.0, 148.0)
-            if data.get("roam_mode") in ("wander", "perch", "stay"):
-                self.roam_mode = data["roam_mode"]
-            self.roam_interval = clamp(float(data.get("roam_interval", 20.0)), 6.0, 60.0)
-            self.auto_sleep_sec = int(data.get("auto_sleep_sec", 0))
-            self.show_bubbles = bool(data.get("show_bubbles", True))
-            self.track_cursor = bool(data.get("track_cursor", True))
-            self.reflex_battery = bool(data.get("reflex_battery", True))
-            self.reflex_load = bool(data.get("reflex_load", True))
-            self.reflex_music = bool(data.get("reflex_music", True))
-            self.reflex_beat_sync = bool(data.get("reflex_beat_sync", True))
-            self.reflex_screenshot = bool(data.get("reflex_screenshot", True))
-            self.reflex_time_rhythm = bool(data.get("reflex_time_rhythm", True))  # <-- NEW
-            self.reflex_wifi = bool(data.get("reflex_wifi", True))                # <-- NEW
-            self.reflex_trash = bool(data.get("reflex_trash", True))              # <-- NEW
-            self.reflex_quirks = bool(data.get("reflex_quirks", True))
-            self.stretch_guard_on = bool(data.get("stretch_guard_on", True))  # <-- NEW
-            self.stretch_interval_min = int(                                  # <-- NEW
-                clamp(int(data.get("stretch_interval_min", 50)), 10, 180)     # <-- NEW
-            )
+                saved = json.load(f)
+            if not isinstance(saved, dict):
+                return
+            for key in DEFAULT_SETTINGS:
+                if key in saved:
+                    try:
+                        self.cfg[key] = self._coerce_setting(key, saved[key])
+                    except Exception:
+                        pass
         except Exception:
             pass
 
     def save_settings(self) -> None:
-        data = {
-            "pet_height": self.pet_height,
-            "roam_mode": self.roam_mode,
-            "roam_interval": self.roam_interval,
-            "auto_sleep_sec": self.auto_sleep_sec,
-            "show_bubbles": self.show_bubbles,
-            "track_cursor": self.track_cursor,
-            "reflex_battery": self.reflex_battery,
-            "reflex_load": self.reflex_load,
-            "reflex_music": self.reflex_music,
-            "reflex_beat_sync": self.reflex_beat_sync,
-            "reflex_screenshot": self.reflex_screenshot,
-            "stretch_guard_on": self.stretch_guard_on, 
-            "reflex_time_rhythm": self.reflex_time_rhythm,  # <-- NEW
-            "reflex_wifi": self.reflex_wifi,                # <-- NEW
-            "reflex_trash": self.reflex_trash,              # <-- NEW
-            "reflex_quirks": self.reflex_quirks,         # <-- NEW
-            "stretch_interval_min": self.stretch_interval_min,
-        }
         try:
             with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+                json.dump(self.cfg, f, indent=2)
         except Exception:
             pass
 
+    def set_setting(self, key: str, value: Any, *, debounced: bool = False) -> None:
+        """Single entry point to update any setting, notify its module, save, and sync UI."""
+        if key not in DEFAULT_SETTINGS:
+            return
+        val = self._coerce_setting(key, value)
+        self.cfg[key] = val
+
+        hook = self._setting_hooks.get(key)
+        if hook is not None:
+            hook(val)
+
+        if debounced:
+            self._save_timer.start()
+        else:
+            self.save_settings()
+
+        if self.panel and self.panel.isVisible():
+            self.panel.sync_from_aria()
+
+    def _hook_roam_interval(self, val: float) -> None:
+        self.next_wander_at = time.perf_counter() + float(val)
+
+    def _hook_show_bubbles(self, enabled: bool) -> None:
+        if not enabled:
+            self.speech_text = ""
+
+    def _hook_wifi(self, enabled: bool) -> None:
+        self.life.enable_wifi = enabled
+        self.net_watcher.enabled = enabled
+
+    def _hook_stretch_on(self, enabled: bool) -> None:
+        self.stretch_guard.enabled = enabled
+        if not enabled:
+            self.stretch_guard.reset()
+
+    def _hook_stretch_interval(self, mins: int) -> None:
+        self.stretch_guard.set_interval_minutes(mins)
+        self.stretch_guard.reset()
+        self.log_event(f"Break timer set to {mins} min")
+
+    def shutdown_modules(self) -> None:
+        self.sensors.stop()
+        self.dance.shutdown()
+        self.net_watcher.stop()
+
+    # -----------------------------------------------------------------------
+    # Activity Log & Panel
+    # -----------------------------------------------------------------------
     def log_event(self, text: str) -> None:
         stamp = datetime.now().strftime("%I:%M %p").lstrip("0")
         self.activity_log.append(f"{stamp}  ·  {text}")
@@ -1348,7 +901,7 @@ class ariaCompanion(QWidget):
 
     def open_panel(self) -> None:
         if self.panel is None:
-            self.panel = ariaControlPanel(self)
+            self.panel = AriaControlPanel(self)
         self.panel.sync_from_aria()
         self.panel.show()
         self.panel.raise_()
@@ -1382,7 +935,11 @@ class ariaCompanion(QWidget):
             self.try_perch_on_active_window()
         elif move_cmd == "corner":
             screen = QGuiApplication.primaryScreen().availableGeometry()
-            self.glide_to(screen.right() - self.width() + 55, screen.bottom() - self.height() + 34, 1.1)
+            self.glide_to(
+                screen.right() - self.width() + 55,
+                screen.bottom() - self.height() + 34,
+                1.1,
+            )
 
         speech = payload.get("speech", "")
         duration = float(payload.get("duration", 5.0))
@@ -1404,19 +961,19 @@ class ariaCompanion(QWidget):
     def _on_sensor_snapshot(self, snap: SystemSnapshot) -> None:
         self.latest_snap = snap
 
-        # Feature #10: Track-change spin + note (no speech bubble spam)             # <-- NEW
-        if self.reflex_music and snap.music_playing and snap.media_title:           # <-- NEW
-            if self.last_song_title and snap.media_title != self.last_song_title:   # <-- NEW
-                if self.anim.mood == "music":                                       # <-- NEW
-                    self.dance.trigger_track_change(time.perf_counter())            # <-- NEW
-                short = (                                                           # <-- NEW
-                    snap.media_title[:32] + "…"                                     # <-- NEW
-                    if len(snap.media_title) > 32                                   # <-- NEW
-                    else snap.media_title                                           # <-- NEW
-                )                                                                   # <-- NEW
-                self.log_event(f"Next track: {short}")                              # <-- NEW
-            self.last_song_title = snap.media_title                                 # <-- NEW
-        elif not snap.music_playing:                                                # <-- NEW
+        # Feature #10: Track-change spin + log note
+        if self.cfg["reflex_music"] and snap.music_playing and snap.media_title:
+            if self.last_song_title and snap.media_title != self.last_song_title:
+                if self.anim.mood == "music":
+                    self.dance.trigger_track_change(time.perf_counter())
+                short = (
+                    snap.media_title[:32] + "…"
+                    if len(snap.media_title) > 32
+                    else snap.media_title
+                )
+                self.log_event(f"Next track: {short}")
+            self.last_song_title = snap.media_title
+        elif not snap.music_playing:
             self.last_song_title = ""
 
         if self.manual_mood_lock or self.auto_slept:
@@ -1424,16 +981,16 @@ class ariaCompanion(QWidget):
                 self.panel.sync_from_aria()
             return
 
-        if self.reflex_load and snap.busy_reason:
+        if self.cfg["reflex_load"] and snap.busy_reason:
             target = "cpu"
         elif (
-            self.reflex_battery
+            self.cfg["reflex_battery"]
             and snap.battery_pct is not None
             and snap.plugged is False
             and snap.battery_pct <= 20
         ):
             target = "tired"
-        elif self.reflex_music and snap.music_playing:
+        elif self.cfg["reflex_music"] and snap.music_playing:
             target = "music"
         else:
             target = "idle"
@@ -1445,7 +1002,7 @@ class ariaCompanion(QWidget):
             self.panel.sync_from_aria()
 
     def say(self, text: str, duration: float = 5.0) -> None:
-        if not self.show_bubbles:
+        if not self.cfg["show_bubbles"]:
             return
         self.speech_text = text
         self.speech_until = time.perf_counter() + max(1.5, duration)
@@ -1491,94 +1048,94 @@ class ariaCompanion(QWidget):
             "speech": "Feeling warm! +1 cuddle score.",
             "duration": 4.0,
         })
-        self.log_event("You cuddled aria")
+        self.log_event("You cuddled Aria")
 
-    def trigger_stretch_reminder(self, is_test: bool = False) -> None:   # <-- NEW
-        if self.anim.mood == "sleep":                                    # <-- NEW
-            if not is_test:                                              # <-- NEW
-                return                                                   # <-- NEW
-            self.anim.mood = "idle"                                      # <-- NEW
-            self.manual_mood_lock = False                                # <-- NEW
-            self.auto_slept = False                                      # <-- NEW
-        mins = self.stretch_interval_min                                 # <-- NEW
-        self.react_from_ai({                                             # <-- NEW
-            "emotion": "hydrate",                                        # <-- NEW
-            "speech": pick_stretch_quip(mins),                           # <-- NEW
-            "duration": 6.0,                                             # <-- NEW
-        })                                                               # <-- NEW
-        note = (                                                         # <-- NEW
-            "Tested stretch & water reminder"                            # <-- NEW
-            if is_test                                                   # <-- NEW
-            else f"Stretch & water reminder ({mins}m active)"            # <-- NEW
-        )                                                                # <-- NEW
+    def trigger_stretch_reminder(self, is_test: bool = False) -> None:
+        if self.anim.mood == "sleep":
+            if not is_test:
+                return
+            self.anim.mood = "idle"
+            self.manual_mood_lock = False
+            self.auto_slept = False
+        mins = self.cfg["stretch_interval_min"]
+        self.react_from_ai({
+            "emotion": "hydrate",
+            "speech": pick_stretch_quip(mins),
+            "duration": 6.0,
+        })
+        note = (
+            "Tested stretch & water reminder"
+            if is_test
+            else f"Stretch & water reminder ({mins}m active)"
+        )
         self.log_event(note)
 
-    def _on_screenshot_taken(self, source: str = "clipboard") -> None:  # <-- NEW
-        if self.anim.mood == "sleep" and source != "test":              # <-- NEW
-            return                                                      # <-- NEW
-        now = time.perf_counter()                                       # <-- NEW
-        self.flash_fx.trigger(now)                                      # <-- NEW
-        self.anim.burst(now, 6, 0.7, 1.1)                               # <-- NEW
-        self.react_from_ai({                                            # <-- NEW
-            "emotion": "startled",                                      # <-- NEW
-            "speech": pick_screenshot_quip(),                           # <-- NEW
-            "duration": 3.8,                                            # <-- NEW
-        })                                                              # <-- NEW
-        note = "Tested screenshot flash" if source == "test" else "Caught in a screenshot!"  # <-- NEW
+    def _on_screenshot_taken(self, source: str = "clipboard") -> None:
+        if self.anim.mood == "sleep" and source != "test":
+            return
+        now = time.perf_counter()
+        self.flash_fx.trigger(now)
+        self.anim.burst(now, 6, 0.7, 1.1)
+        self.react_from_ai({
+            "emotion": "startled",
+            "speech": pick_screenshot_quip(),
+            "duration": 3.8,
+        })
+        note = "Tested screenshot flash" if source == "test" else "Caught in a screenshot!"
         self.log_event(note)
 
-    def _on_net_status_changed(self, online: bool) -> None:             # <-- NEW (#13)
-        self.life.set_offline(not online)                               # <-- NEW
-        if self.anim.mood == "sleep":                                   # <-- NEW
-            self.log_event("Internet reconnected" if online else "Internet dropped")  # <-- NEW
-            return                                                      # <-- NEW
-        if online:                                                      # <-- NEW
-            self.anim.burst(time.perf_counter(), 8, 0.9, 1.15)          # <-- NEW
-            self.react_from_ai({                                        # <-- NEW
-                "emotion": "proud",                                     # <-- NEW
-                "speech": random.choice(ONLINE_QUIPS),                  # <-- NEW
-                "duration": 3.8,                                        # <-- NEW
-            })                                                          # <-- NEW
-            self.log_event("Wi-Fi / hotspot reconnected")               # <-- NEW
-        else:                                                           # <-- NEW
-            self.react_from_ai({                                        # <-- NEW
-                "emotion": "curious",                                   # <-- NEW
-                "speech": random.choice(OFFLINE_QUIPS),                 # <-- NEW
-                "duration": 4.2,                                        # <-- NEW
-            })                                                          # <-- NEW
-            self.log_event("Wi-Fi / hotspot dropped")                   # <-- NEW
+    def _on_net_status_changed(self, online: bool) -> None:
+        self.life.set_offline(not online)
+        if self.anim.mood == "sleep":
+            self.log_event("Internet reconnected" if online else "Internet dropped")
+            return
+        if online:
+            self.anim.burst(time.perf_counter(), 8, 0.9, 1.15)
+            self.react_from_ai({
+                "emotion": "proud",
+                "speech": random.choice(ONLINE_QUIPS),
+                "duration": 3.8,
+            })
+            self.log_event("Wi-Fi / hotspot reconnected")
+        else:
+            self.react_from_ai({
+                "emotion": "curious",
+                "speech": random.choice(OFFLINE_QUIPS),
+                "duration": 4.2,
+            })
+            self.log_event("Wi-Fi / hotspot dropped")
 
-    def _start_edge_peek(self, now: float) -> None:                     # <-- NEW (#15)
-        screen = QGuiApplication.primaryScreen().availableGeometry()    # <-- NEW
-        self._peek_return_pos = QPointF(self.x(), self.y())             # <-- NEW
-        on_left = self.x() + self.center.x() < screen.center().x()      # <-- NEW
-        tx = (                                                          # <-- NEW
-            screen.left() - self.center.x() + 26                        # <-- NEW
-            if on_left                                                  # <-- NEW
-            else screen.right() - self.center.x() - 26                  # <-- NEW
-        )                                                               # <-- NEW
-        ty = clamp(self.y(), screen.top() + 30, screen.bottom() - self.height() + 20)  # <-- NEW
-        self.glide_to(tx, ty, 0.85)                                     # <-- NEW
-        self.anim.emote("curious", 3.6)                                 # <-- NEW
-        self._peek_until = now + 3.4                                    # <-- NEW
-        self.next_wander_at = now + self.roam_interval                  # <-- NEW
-        self.log_event("Peeked out from the screen edge")               # <-- NEW
+    def _start_edge_peek(self, now: float) -> None:
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        self._peek_return_pos = QPointF(self.x(), self.y())
+        on_left = self.x() + self.center.x() < screen.center().x()
+        tx = (
+            screen.left() - self.center.x() + 26
+            if on_left
+            else screen.right() - self.center.x() - 26
+        )
+        ty = clamp(self.y(), screen.top() + 30, screen.bottom() - self.height() + 20)
+        self.glide_to(tx, ty, 0.85)
+        self.anim.emote("curious", 3.6)
+        self._peek_until = now + 3.4
+        self.next_wander_at = now + self.cfg["roam_interval"]
+        self.log_event("Peeked out from the screen edge")
 
-    def toggle_pin(self) -> None:                                       # <-- NEW (#16)
-        if self.roam_mode != "stay":                                    # <-- NEW
-            self.prev_roam_mode = self.roam_mode                        # <-- NEW
-            self.roam_mode = "stay"                                     # <-- NEW
-            self.glide_dur = 0.0                                        # <-- NEW
-            self._peek_return_pos = None                                # <-- NEW
-            self.save_settings()                                        # <-- NEW
-            self.anim.emote("smile", 1.1)                               # <-- NEW
-            self.say("Pinned right here!", 2.2)                         # <-- NEW
-            self.log_event("Pinned in place (right-click)")             # <-- NEW
-        else:                                                           # <-- NEW
-            target = self.prev_roam_mode if self.prev_roam_mode in ("wander", "perch") else "wander"  # <-- NEW
-            self.set_roam_mode(target)                                  # <-- NEW
-            self.say("Unpinned—free to roam!", 2.2)                     # <-- NEW
-        if self.panel and self.panel.isVisible():                       # <-- NEW
+    def toggle_pin(self) -> None:
+        if self.cfg["roam_mode"] != "stay":
+            self.prev_roam_mode = self.cfg["roam_mode"]
+            self.cfg["roam_mode"] = "stay"
+            self.glide_dur = 0.0
+            self._peek_return_pos = None
+            self.save_settings()
+            self.anim.emote("smile", 1.1)
+            self.say("Pinned right here!", 2.2)
+            self.log_event("Pinned in place (right-click)")
+        else:
+            target = self.prev_roam_mode if self.prev_roam_mode in ("wander", "perch") else "wander"
+            self.set_roam_mode(target)
+            self.say("Unpinned—free to roam!", 2.2)
+        if self.panel and self.panel.isVisible():
             self.panel.sync_from_aria()
 
     def _on_shaken(self) -> None:
@@ -1590,19 +1147,20 @@ class ariaCompanion(QWidget):
             "speech": pick_dizzy_quip(),
             "duration": 3.8,
         })
-        self.log_event("Got shaken dizzy!")                              # <-- NEW
+        self.log_event("Got shaken dizzy!")
 
-    def trigger_test_quirk(self) -> None:                               # <-- NEW (#15)
-        now = time.perf_counter()                                       # <-- NEW
-        picked = self.life.trigger_quirk(now, can_peek=(self.roam_mode == "wander"))  # <-- NEW
-        if picked == "peek":                                            # <-- NEW
-            self._start_edge_peek(now)                                  # <-- NEW
-        elif picked:                                                    # <-- NEW
+    def trigger_test_quirk(self) -> None:
+        now = time.perf_counter()
+        picked = self.life.trigger_quirk(now, can_peek=(self.cfg["roam_mode"] == "wander"))
+        if picked == "peek":
+            self._start_edge_peek(now)
+        elif picked:
             self.log_event(f"Micro-quirk: {picked}")
 
-
     def set_roam_mode(self, mode: str) -> None:
-        self.roam_mode = mode
+        if mode not in VALID_ROAM_MODES:
+            return
+        self.cfg["roam_mode"] = mode
         self.save_settings()
         if mode == "perch":
             self.log_event("Movement set to Perch on Active Window")
@@ -1610,7 +1168,7 @@ class ariaCompanion(QWidget):
             self.try_perch_on_active_window()
         elif mode == "wander":
             self.log_event("Movement set to Free Roam")
-            self.next_wander_at = time.perf_counter() + self.roam_interval
+            self.next_wander_at = time.perf_counter() + self.cfg["roam_interval"]
             self.glide_to_random_spot()
         else:
             self.glide_dur = 0.0
@@ -1653,7 +1211,7 @@ class ariaCompanion(QWidget):
         tx = (screen.left() - 10) if cur.x() > mid_x else (screen.right() - self.width() + 50)
         ty = random.uniform(screen.top() + 30, screen.bottom() - self.height() + 30)
         self.glide_to(tx, ty, 0.65)
-        self.next_wander_at = time.perf_counter() + self.roam_interval
+        self.next_wander_at = time.perf_counter() + self.cfg["roam_interval"]
 
     def try_perch_on_active_window(self) -> None:
         if sys.platform != "win32":
@@ -1675,14 +1233,18 @@ class ariaCompanion(QWidget):
             return
 
         screen = QGuiApplication.primaryScreen().availableGeometry()
-        r = self.pet_height * 0.30
+        r = self.cfg["pet_height"] * 0.30
         flame_bottom_y = self.center.y() + r * (FLAME_CY + FLAME_HB)
 
         if rect.top < screen.top() + 90:
             tx = screen.right() - self.width() + 55
             ty = screen.bottom() - self.height() + 34
         else:
-            tx = clamp(rect.right - self.center.x() - 165, screen.left() - 40, screen.right() - self.width() + 50)
+            tx = clamp(
+                rect.right - self.center.x() - 165,
+                screen.left() - 40,
+                screen.right() - self.width() + 50,
+            )
             ty = rect.top - flame_bottom_y + 10
 
         title = get_window_title(hwnd)
@@ -1695,21 +1257,23 @@ class ariaCompanion(QWidget):
             self.glide_to(tx, ty, 0.9)
 
     # -----------------------------------------------------------------------
-    # Main Tick
+    # Main Tick (30 FPS)
     # -----------------------------------------------------------------------
     def tick(self) -> None:
         now = time.perf_counter()
         dt = clamp(now - self.last_frame, 0.001, 0.1)
         self.last_frame = now
+        idle_sec = get_windows_idle_seconds()
+        pet_h = self.cfg["pet_height"]
+        roam_mode = self.cfg["roam_mode"]
 
-        if self.auto_sleep_sec > 0:
-            idle_s = get_windows_idle_seconds()
-            if idle_s >= self.auto_sleep_sec and self.anim.mood != "sleep":
+        if self.cfg["auto_sleep_sec"] > 0:
+            if idle_sec >= self.cfg["auto_sleep_sec"] and self.anim.mood != "sleep":
                 self.anim.mood = "sleep"
                 self.auto_slept = True
                 self.glide_dur = 0.0
                 self.log_event("Fell asleep while you were away")
-            elif idle_s < 2.0 and self.auto_slept and self.anim.mood == "sleep":
+            elif idle_sec < 2.0 and self.auto_slept and self.anim.mood == "sleep":
                 self.wake_up("Woke up: you came back")
 
         vx_lean = 0.0
@@ -1729,125 +1293,122 @@ class ariaCompanion(QWidget):
         self.anim.move_lean += (vx_lean - self.anim.move_lean) * (1.0 - math.exp(-dt * 10.0))
 
         if not self.dragging and self.anim.mood != "sleep":
-            if self.roam_mode == "wander" and self.glide_dur == 0 and now >= self.next_wander_at:
+            if roam_mode == "wander" and self.glide_dur == 0 and now >= self.next_wander_at:
                 self.glide_to_random_spot()
-                jitter = random.uniform(0.8, 1.3)
-                self.next_wander_at = now + self.roam_interval * jitter
-            elif self.roam_mode == "perch" and now - self.last_perch_check > 1.0:
+                self.next_wander_at = now + self.cfg["roam_interval"] * random.uniform(0.8, 1.3)
+            elif roam_mode == "perch" and now - self.last_perch_check > 1.0:
                 self.last_perch_check = now
                 self.try_perch_on_active_window()
 
         look_x, look_y = 0.0, 0.0
-        if self.track_cursor:
+        if self.cfg["track_cursor"]:
             cur = QCursor.pos()
             flame_global = self.mapToGlobal(self.center.toPoint())
             dx = cur.x() - flame_global.x()
             dy = cur.y() - flame_global.y()
             dist = math.hypot(dx, dy)
 
-            reach = 190.0
             if dist >= 1.0:
-                share = min(1.0, dist / reach)
+                share = min(1.0, dist / 190.0)
                 look_x, look_y = (dx / dist) * share, (dy / dist) * share
 
             mouse_move = math.hypot(cur.x() - self.last_cursor.x(), cur.y() - self.last_cursor.y())
             self.last_cursor = cur
-            pet_radius = max(48.0, self.pet_height * 0.52)
+            pet_radius = max(48.0, pet_h * 0.52)
             if not self.dragging and dist < pet_radius and 1.5 < mouse_move < 40.0 and self.anim.mood != "sleep":
                 self.anim.pet(dt)
                 if now - self.last_pet_log > 8.0 and self.anim.stroke > 0.55:
                     self.last_pet_log = now
-                    self.log_event("You petted aria")
+                    self.log_event("You petted Aria")
 
         if self.speech_text and now > self.speech_until:
             self.speech_text = ""
 
-        # Stretch & Water Guard (runs once every 1.0s)                   # <-- NEW
-        if now - self.last_guard_check >= 1.0:                           # <-- NEW
-            guard_dt = now - self.last_guard_check                       # <-- NEW
-            self.last_guard_check = now                                  # <-- NEW
-            event = self.stretch_guard.update(                           # <-- NEW
-                dt=guard_dt,                                             # <-- NEW
-                idle_sec=get_windows_idle_seconds(),                     # <-- NEW
-                paused=(self.anim.mood == "sleep" or self.auto_slept),   # <-- NEW
-            )                                                            # <-- NEW
-            if event == "remind":                                        # <-- NEW
-                self.trigger_stretch_reminder(is_test=False)             # <-- NEW
-            elif event == "break_reset":                                 # <-- NEW
+        # Stretch & Water Guard (1 Hz)
+        if now - self.last_guard_check >= 1.0:
+            guard_dt = now - self.last_guard_check
+            self.last_guard_check = now
+            event = self.stretch_guard.update(
+                dt=guard_dt,
+                idle_sec=idle_sec,
+                paused=(self.anim.mood == "sleep" or self.auto_slept),
+            )
+            if event == "remind":
+                self.trigger_stretch_reminder(is_test=False)
+            elif event == "break_reset":
                 self.log_event("Break taken — stretch timer reset")
 
-        low_bat = (                                                         # <-- NEW
-            self.latest_snap.battery_pct is not None                        # <-- NEW
-            and self.latest_snap.plugged is False                           # <-- NEW
-            and self.latest_snap.battery_pct <= 20                          # <-- NEW
-        )                                                                   # <-- NEW
-        self.dance_pose = self.dance.step(                                  # <-- NEW
-            now,                                                            # <-- NEW
-            dt,                                                             # <-- NEW
-            self.anim.mood == "music",                                      # <-- NEW
-            self.pet_height,                                                # <-- NEW
-            allow_audio=(self.reflex_beat_sync and not low_bat),            # <-- NEW
+        low_bat = (
+            self.latest_snap.battery_pct is not None
+            and self.latest_snap.plugged is False
+            and self.latest_snap.battery_pct <= 20
         )
-
+        self.dance_pose = self.dance.step(
+            now,
+            dt,
+            self.anim.mood == "music",
+            pet_h,
+            allow_audio=(self.cfg["reflex_beat_sync"] and not low_bat),
+        )
         if self.dance.just_sparkled:
             self.anim.burst(now, 7, 0.9, 1.0)
 
-        # Return from #15 Edge Peek after holding for 3.4s              # <-- NEW
-        if self._peek_return_pos is not None and now >= self._peek_until:  # <-- NEW
-            if not self.dragging:                                       # <-- NEW
-                self.glide_to(self._peek_return_pos.x(), self._peek_return_pos.y(), 0.8)  # <-- NEW
-            self._peek_return_pos = None                                # <-- NEW
+        # Return from Edge Peek after holding
+        if self._peek_return_pos is not None and now >= self._peek_until:
+            if not self.dragging:
+                self.glide_to(self._peek_return_pos.x(), self._peek_return_pos.y(), 0.8)
+            self._peek_return_pos = None
 
-        # Step #12/#13/#15 Life Engine & #14 Interact Engine            # <-- NEW
-        is_busy = (                                                     # <-- NEW
-            self.dragging                                               # <-- NEW
-            or self.glide_dur > 0                                       # <-- NEW
-            or self.anim.emotion_active(now)                            # <-- NEW
-            or self.interact.drop_hover                                 # <-- NEW
-            or self._peek_return_pos is not None                        # <-- NEW
-        )                                                               # <-- NEW
-        self.life_pose, life_evt = self.life.step(                      # <-- NEW
-            now=now,                                                    # <-- NEW
-            dt=dt,                                                      # <-- NEW
-            h=self.pet_height,                                          # <-- NEW
-            mood=self.anim.mood,                                        # <-- NEW
-            roam_mode=self.roam_mode,                                   # <-- NEW
-            is_busy=is_busy,                                            # <-- NEW
-            idle_sec=get_windows_idle_seconds(),                        # <-- NEW
-        )                                                               # <-- NEW
-        if life_evt:                                                    # <-- NEW
-            etype = life_evt.get("type")                                # <-- NEW
-            if etype == "late_yawn":                                    # <-- NEW
-                self.react_from_ai({                                    # <-- NEW
-                    "emotion": "yawn",                                  # <-- NEW
-                    "speech": life_evt.get("speech", ""),               # <-- NEW
-                    "duration": 4.5,                                    # <-- NEW
-                })                                                      # <-- NEW
-                self.log_event("Late-night sleepy yawn")                # <-- NEW
-            elif etype == "sneeze_burst":                               # <-- NEW
-                self.anim.burst(now, 5, 0.85, 1.25)                     # <-- NEW
-                if life_evt.get("speech"):                              # <-- NEW
-                    self.say(life_evt["speech"], 3.2)                   # <-- NEW
-                self.log_event("Spark sneeze!")                         # <-- NEW
-            elif etype == "peek":                                       # <-- NEW
-                self._start_edge_peek(now)                              # <-- NEW
+        # Step Life & Interact engines
+        is_busy = (
+            self.dragging
+            or self.glide_dur > 0
+            or self.anim.emotion_active(now)
+            or self.interact.drop_hover
+            or self._peek_return_pos is not None
+        )
+        self.life_pose, life_evt = self.life.step(
+            now=now,
+            dt=dt,
+            h=pet_h,
+            mood=self.anim.mood,
+            roam_mode=roam_mode,
+            is_busy=is_busy,
+            idle_sec=idle_sec,
+        )
+        if life_evt:
+            etype = life_evt.get("type")
+            if etype == "late_yawn":
+                self.react_from_ai({
+                    "emotion": "yawn",
+                    "speech": life_evt.get("speech", ""),
+                    "duration": 4.5,
+                })
+                self.log_event("Late-night sleepy yawn")
+            elif etype == "sneeze_burst":
+                self.anim.burst(now, 5, 0.85, 1.25)
+                if life_evt.get("speech"):
+                    self.say(life_evt["speech"], 3.2)
+                self.log_event("Spark sneeze!")
+            elif etype == "peek":
+                self._start_edge_peek(now)
 
-        self.interact_pose = self.interact.step(now, dt, self.pet_height)  # <-- NEW
+        self.interact_pose = self.interact.step(now, dt, pet_h)
 
         self.anim.step(now, dt, look_x, look_y)
         self.update()
 
     # -----------------------------------------------------------------------
-    # Tray Menu & Mouse Input (Tray-Only Menu)
+    # Tray Menu & Direct Gestures
     # -----------------------------------------------------------------------
     def _refresh_tray_menu(self) -> None:
         menu = self.tray_menu
         menu.clear()
         menu.setStyleSheet("""
             QMenu {
-                background-color: #16161c;
+                background-color: #13161f;
                 color: #f4f4f5;
-                border: 1px solid #32323e;
+                border: 1px solid #2a3145;
                 border-radius: 8px;
                 padding: 4px;
                 font-family: 'Segoe UI';
@@ -1858,7 +1419,7 @@ class ariaCompanion(QWidget):
                 border-radius: 5px;
             }
             QMenu::item:selected {
-                background-color: #2c2c38;
+                background-color: #252c3e;
             }
         """)
 
@@ -1890,7 +1451,7 @@ class ariaCompanion(QWidget):
         ]:
             act = QAction(label, move_menu)
             act.setCheckable(True)
-            act.setChecked(self.roam_mode == mode)
+            act.setChecked(self.cfg["roam_mode"] == mode)
             act.triggered.connect(lambda _=False, m=mode: self.set_roam_mode(m))
             move_menu.addAction(act)
 
@@ -1899,7 +1460,7 @@ class ariaCompanion(QWidget):
         flee_act = QAction("Zip Across Desktop", menu)
         flee_act.triggered.connect(self.flee_cursor)
 
-        quit_act = QAction("Quit aria", menu)
+        quit_act = QAction("Quit Aria", menu)
         quit_act.triggered.connect(QApplication.quit)
 
         menu.addSeparator()
@@ -1910,16 +1471,16 @@ class ariaCompanion(QWidget):
 
     def mousePressEvent(self, event) -> None:
         btn = event.button()
-        if btn == Qt.RightButton:                   # <-- #16 Right-Click: Pin / Unpin
+        if btn == Qt.RightButton:
             self.toggle_pin()
             event.accept()
             return
-        if btn == Qt.MiddleButton:                  # <-- #16 Middle-Click: Instant Cuddle
+        if btn == Qt.MiddleButton:
             self.trigger_cuddle()
             event.accept()
             return
         if btn == Qt.LeftButton:
-            if event.modifiers() & Qt.ShiftModifier:  # Shift+Click: Toggle Focus Mode
+            if event.modifiers() & Qt.ShiftModifier:
                 if self.anim.mood == "focus":
                     self.set_mood("idle", log_note="Focus mode off (Shift+Click)")
                     self.say("Back to warm flame!", 2.5)
@@ -1933,6 +1494,10 @@ class ariaCompanion(QWidget):
             self.interact.reset_drag()
             event.accept()
 
+    def mouseDoubleClickEvent(self, event) -> None:
+        # Forward rapid second clicks directly to mousePressEvent so fast poking never stalls
+        if event.button() == Qt.LeftButton:
+            self.mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
         if event.buttons() & Qt.LeftButton:
@@ -1955,33 +1520,19 @@ class ariaCompanion(QWidget):
             self.interact.reset_drag()
             event.accept()
 
-    # def mouseDoubleClickEvent(self, event) -> None:  # <-- #16 Double-Click: Toggle Focus Mode
-    #     if event.button() == Qt.LeftButton:
-    #         self._ignore_next_release = True
-    #         self.tap_times.clear()
-    #         if self.anim.mood == "focus":
-    #             self.set_mood("idle", log_note="Focus mode off (double-click)")
-    #             self.say("Back to warm flame!", 2.5)
-    #         else:
-    #             self.set_mood("focus", log_note="Focus mode on (double-click)")
-    #         event.accept()
-
-    def wheelEvent(self, event) -> None:             # <-- #16 Scroll Wheel: Live Resize
+    def wheelEvent(self, event) -> None:
         dy = event.angleDelta().y()
         if dy == 0:
             return
         step = 6.0 if dy > 0 else -6.0
-        new_h = clamp(self.pet_height + step, 64.0, 148.0)
-        if new_h != self.pet_height:
-            self.pet_height = new_h
-            self._save_timer.start()
-            if self.panel and self.panel.isVisible():
-                self.panel.sync_from_aria()
+        new_h = clamp(self.cfg["pet_height"] + step, 64.0, 148.0)
+        if new_h != self.cfg["pet_height"]:
+            self.set_setting("pet_height", new_h, debounced=True)
         event.accept()
 
-    # --- #14 Fiery Trash Can (Drag & Drop local files to Recycle Bin) ---
+    # --- Fiery Trash Can (Drag & Drop local files to Recycle Bin) ---
     def dragEnterEvent(self, event) -> None:
-        if not self.reflex_trash:
+        if not self.cfg["reflex_trash"]:
             event.ignore()
             return
         mime = event.mimeData()
@@ -1996,7 +1547,7 @@ class ariaCompanion(QWidget):
 
     def dropEvent(self, event) -> None:
         self.interact.drop_hover = False
-        if not self.reflex_trash:
+        if not self.cfg["reflex_trash"]:
             event.ignore()
             return
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
@@ -2047,7 +1598,7 @@ class ariaCompanion(QWidget):
             self.anim.emote("giggle", 1.2)
 
     # -----------------------------------------------------------------------
-    # Rendering (with DanceEngine + 3D Spin Face Wrap + Safe Painter Cleanup)
+    # Rendering (Unified Pose Composition + Safe Painter Cleanup)
     # -----------------------------------------------------------------------
     def paintEvent(self, _event) -> None:
         now = time.perf_counter()
@@ -2056,44 +1607,29 @@ class ariaCompanion(QWidget):
             p.setRenderHint(QPainter.Antialiasing, True)
             p.setPen(Qt.NoPen)
 
-            a = self.anim.look.copy()               # <-- NEW (safe non-destructive copy)
-            self.life.apply_to_look(a)              # <-- NEW (#12 & #13 tint/lids/grey)
-            self.interact.apply_to_look(a)
-            h = self.pet_height
+            a = self.anim.look.copy()
+            for mod in (self.life, self.interact):
+                mod.apply_to_look(a)
+
+            h = self.cfg["pet_height"]
             r = h * 0.30 * a.size
 
-            x = 0.0
-            y = a.y * h
-            sx = 1.0
-            sy = 1.0
-            rot = 0.0
-            glow = a.glow
+            composed = ComposedPose().combine(
+                (self.dance_pose, self.life_pose, self.interact_pose)
+            )
+            x = composed.x
+            y = a.y * h + composed.y
+            sx = composed.sx
+            sy = composed.sy
+            rot = composed.rot
+            glow = a.glow + composed.glow_delta
+            a.wide = clamp(max(a.wide, composed.wide_boost), 0.0, 1.0)
 
             breath = math.sin(now * 1.6)
             y += breath * h * 0.014
             sx += breath * 0.015
             sy -= breath * 0.015
             glow *= 0.94 + 0.06 * breath
-
-            # Apply dynamic dance choreography (fades cleanly to 0 when not dancing)
-            dp = self.dance_pose
-            x += dp.x
-            y += dp.y
-            sx *= dp.sx
-            sy *= dp.sy
-            rot += dp.rot
-            glow += dp.glow_boost
-
-            # Apply #12/#13/#15 Life & #14 Chomp transforms             # <-- NEW
-            lp = self.life_pose
-            ip = self.interact_pose
-            x += lp.x + ip.x
-            y += lp.y + ip.y
-            sx *= lp.sx * ip.sx
-            sy *= lp.sy * ip.sy
-            rot += lp.rot + ip.rot                                 # <-- NEW
-            glow += lp.glow_delta + ip.glow_delta                       # <-- NEW
-            a.wide = clamp(max(a.wide, lp.wide_boost, ip.wide_boost), 0.0, 1.0)
 
             if self.anim.mood == "cpu":
                 y += math.sin(now * 38.0) * h * 0.008
@@ -2137,11 +1673,11 @@ class ariaCompanion(QWidget):
                     sx -= 0.08 * k
                 elif emo == "curious":
                     rot += math.sin(clamp(e / 0.4, 0.0, 1.0) * math.pi * 0.5) * 0.22 * fade
-                elif emo == "hydrate":  # <-- NEW (single calm hop over 0.7s)
-                    if e < 0.70:        # <-- NEW
-                        y -= math.sin((e / 0.70) * math.pi) * h * 0.16  # <-- NEW
+                elif emo == "hydrate":
+                    if e < 0.70:
+                        y -= math.sin((e / 0.70) * math.pi) * h * 0.16
 
-            happy = max(a.happy, dp.happy_boost, lp.happy_boost, ip.happy_boost)  # <-- NEW
+            happy = max(a.happy, composed.happy_boost)
             if self.anim.stroke > 0.0:
                 happy = max(happy, min(1.0, self.anim.stroke * 2.0))
                 sx += 0.03 * math.sin(now * 8.0) * self.anim.stroke
@@ -2171,7 +1707,7 @@ class ariaCompanion(QWidget):
             tall = (0.62 + 0.38 * glow_c) * (1.0 + fl * 0.08 * n4)
             lean = (
                 0.07 + fl * 0.20 * n1 + self.anim.body_x * 0.12
-                + tilt * 0.4 + self.anim.move_lean + dp.flame_lean
+                + tilt * 0.4 + self.anim.move_lean + composed.flame_lean
             )
             lick = (0.55 + 0.45 * clamp(glow_c, 0.2, 1.3)) * min(1.15, tall)
 
@@ -2181,7 +1717,7 @@ class ariaCompanion(QWidget):
 
             base_col = flame_tint(FLAME_HALO_COLOR, a, love, 0.5)
 
-            # 0. Dance Back Layer (rhythm rings + back orbiting motes)
+            # 0. Dance Back Layer
             self.dance.draw_back(p, cx, cy, r, h, base_col, now)
 
             # 1. Soft Halo
@@ -2291,7 +1827,7 @@ class ariaCompanion(QWidget):
 
             p.restore()
 
-            # 4. Particles
+            # 4. Core Particles
             p.save()
             p.translate(cx, cy)
 
@@ -2340,20 +1876,14 @@ class ariaCompanion(QWidget):
 
             p.restore()
 
-            # 4.5 Dance Front Layer (front orbiting motes + floating music notes)
+            # 4.5 Feature Overlays
             self.dance.draw_front(p, cx, cy, r, h, base_col, now)
-
-            # 4.8 Screenshot Camera Flash                               # <-- NEW
             self.flash_fx.draw(p, cx, cy, r, now)
-
-            # 4.9 Life (?) & Interact (Drop Ring / Pin Dot) Overlays    # <-- NEW
-            self.life.draw_overlays(p, cx, cy, r, h, now)               # <-- NEW
-            self.interact.draw_overlays(                                # <-- NEW
-                p, cx, cy, r, h, self.roam_mode == "stay", now          # <-- NEW
-            )
+            self.life.draw_overlays(p, cx, cy, r, h, now)
+            self.interact.draw_overlays(p, cx, cy, r, h, self.cfg["roam_mode"] == "stay", now)
 
             # 5. Speech Bubble
-            if self.show_bubbles and self.speech_text:
+            if self.cfg["show_bubbles"] and self.speech_text:
                 self._draw_speech_bubble(p, cx, cy - r * 2.05)
         finally:
             p.end()
@@ -2399,9 +1929,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    aria = ariaCompanion()
-    app.aboutToQuit.connect(aria.sensors.stop)
-    app.aboutToQuit.connect(aria.dance.shutdown)
-    app.aboutToQuit.connect(aria.net_watcher.stop)
+    aria = AriaCompanion()
+    app.aboutToQuit.connect(aria.shutdown_modules)
     aria.show()
     sys.exit(app.exec())

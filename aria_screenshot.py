@@ -1,7 +1,7 @@
 """
-aria — Screenshot Detection & Camera Flash Effect
+Aria — Screenshot Detection & Camera Flash Effect
 Detects Windows screenshots (Win+Shift+S, PrtScn, Win+PrtScn, Snipping Tool)
-and renders a crisp expanding white flash + 4-point starburst over aria.
+and renders a crisp expanding white flash + 4-point starburst over Aria.
 """
 
 import math
@@ -52,7 +52,8 @@ def _find_screenshot_dirs() -> List[str]:
 class ScreenshotWatcher(QObject):
     """
     Watches two lightweight signals for Windows screenshots:
-    1. Clipboard image with no HTML/URL/text (catches Win+Shift+S, PrtScn, Alt+PrtScn).
+    1. Clipboard image with no HTML/URL/text (delayed 150ms to prevent Windows
+       clipboard lock collisions with VS Code / Excel).
     2. New PNG/JPG saved in Pictures\\Screenshots (catches Win+PrtScn).
     """
 
@@ -64,7 +65,12 @@ class ScreenshotWatcher(QObject):
         self.cooldown_sec = cooldown_sec
         self._last_fired = 0.0
 
-        # 1. Instant clipboard listener (zero CPU when idle)
+        # 1. Event-driven clipboard listener (0% CPU when idle, 150ms deferred peek)
+        self._cb_delay = QTimer(self)
+        self._cb_delay.setSingleShot(True)
+        self._cb_delay.setInterval(150)
+        self._cb_delay.timeout.connect(self._inspect_clipboard)
+
         cb = QApplication.clipboard()
         if cb is not None:
             cb.dataChanged.connect(self._on_clipboard_changed)
@@ -86,6 +92,11 @@ class ScreenshotWatcher(QObject):
         return True
 
     def _on_clipboard_changed(self) -> None:
+        if not self.enabled:
+            return
+        self._cb_delay.start()
+
+    def _inspect_clipboard(self) -> None:
         if not self.enabled:
             return
         try:
@@ -143,7 +154,7 @@ class FlashEffect:
         if elapsed < 0.0 or elapsed >= self.duration:
             return
 
-        k = elapsed / self.duration  # 0.0 -> 1.0
+        k = elapsed / self.duration
         fade = (1.0 - k) ** 1.4
 
         p.save()
