@@ -1,11 +1,14 @@
 """
-aria — Lightweight Windows Reflex & Sensor Engine
-Watches battery, charger plug/unplug, sustained CPU/RAM load,
-and duration-filtered song-only Windows media (Zen, Spotify, etc.).
+Aria — Lightweight Windows Reflex & Sensor Engine
+Watches battery, charger plug/unplug, Windows Power Saver (Energy Saver),
+sustained CPU/RAM load, and duration-filtered song-only Windows media.
 """
 
 import asyncio
+import ctypes
+import ctypes.wintypes
 import random
+import sys
 import time
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
@@ -21,6 +24,31 @@ try:
     HAS_WINRT_MEDIA = True
 except Exception:
     HAS_WINRT_MEDIA = False
+
+
+# Win32 SYSTEM_POWER_STATUS for Windows 10/11 Battery Saver / Energy Saver detection
+class _SYSTEM_POWER_STATUS(ctypes.Structure):
+    _fields_ = [
+        ("ACLineStatus", ctypes.wintypes.BYTE),
+        ("BatteryFlag", ctypes.wintypes.BYTE),
+        ("BatteryLifePercent", ctypes.wintypes.BYTE),
+        ("SystemStatusFlag", ctypes.wintypes.BYTE),  # 1 = Battery Saver / Energy Saver ON
+        ("BatteryLifeTime", ctypes.wintypes.DWORD),
+        ("BatteryFullLifeTime", ctypes.wintypes.DWORD),
+    ]
+
+
+def get_windows_power_saver() -> bool:
+    """Returns True when Windows Battery Saver / Energy Saver mode is active."""
+    if sys.platform != "win32":
+        return False
+    status = _SYSTEM_POWER_STATUS()
+    try:
+        if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+            return bool(status.SystemStatusFlag & 1)
+    except Exception:
+        pass
+    return False
 
 
 # Zen browser identifiers (includes Gecko AppUserModelID hash)
@@ -47,7 +75,7 @@ MUSIC_APP_IDS = (
     "zune",
 )
 
-# Song duration window for browser tabs (1 to 8 minutes covers 7-min songs like 422s)
+# Song duration window for browser tabs (1 to 8 minutes)
 MIN_SONG_SECONDS = 60.0
 MAX_SONG_SECONDS = 480.0
 
@@ -150,24 +178,16 @@ def is_likely_song(
     app_low = app_id.lower()
     combined = f"{title} {artist}".lower()
 
-    # 1. Always reject obvious non-music content (lectures, podcasts, shorts, etc.)
     if any(word in combined for word in NON_MUSIC_KEYWORDS):
         return False
-
-    # 2. Dedicated music apps always pass
     if any(m in app_low for m in MUSIC_APP_IDS):
         return True
-
-    # 3. If duration is known, use the 1-to-8 minute song window
     if duration_s > 0:
         if duration_s < MIN_SONG_SECONDS:
-            return False  # Shorts, Reels, short clips
+            return False
         if duration_s <= MAX_SONG_SECONDS:
-            return True   # Standard song length (1m–8m)
-        # Over 8 minutes: only allow explicit mixes / jukeboxes / playlists
+            return True
         return any(word in combined for word in LONG_MUSIC_HINTS)
-
-    # 4. Duration not reported yet (dur=0s): pass only if album/music hint is present
     if album or track_number > 0:
         return True
     return any(hint in combined for hint in MUSIC_HINTS)
@@ -177,12 +197,14 @@ def is_likely_song(
 class SystemSnapshot:
     battery_pct: Optional[int] = None
     plugged: Optional[bool] = None
+    power_saver: bool = False
     cpu_pct: float = 0.0
     ram_pct: float = 0.0
     busy_reason: Optional[str] = None
     music_playing: bool = False
     media_title: str = ""
     media_app: str = ""
+    playing_media: Tuple[Tuple[str, str], ...] = ()
     media_supported: bool = HAS_WINRT_MEDIA
 
 
@@ -210,6 +232,15 @@ QUIPS = {
     "battery_full": [
         "100% charged! You can unplug me whenever.",
         "Full battery! Running hot and ready.",
+    ],
+    "power_saver_on": [
+        "Power Saver on—dropping to low-heat Eco Ember mode (15 FPS)!",
+        "Energy Saver detected! Dimming my flame to help your battery last.",
+        "Switching to cozy Eco Ember mode until we're off Power Saver.",
+    ],
+    "power_saver_off": [
+        "Power Saver off—back to full flame and 30 FPS!",
+        "Full power restored! Turning the heat back up.",
     ],
     "cpu_high": [
         "CPU at {cpu}%! What are we compiling?",
@@ -249,12 +280,16 @@ class ariaSensorWorker(QThread):
         self._running = True
 
         self.enable_battery = True
+        self.enable_power_saver = True
         self.enable_load = True
         self.enable_music = True
+        self.enable_video_watch = True
 
         self._last_hw_poll = 0.0
         self._bat_pct: Optional[int] = None
         self._plugged: Optional[bool] = None
+        self._power_saver = False
+        self._last_power_saver: Optional[bool] = None
         self._cpu_pct = 0.0
         self._ram_pct = 0.0
 
@@ -274,6 +309,7 @@ class ariaSensorWorker(QThread):
         self._last_music_quip = 0.0
         self._last_debug_sig = ""
         self._last_emitted_title = ""
+        self._last_playing_media: Tuple[Tuple[str, str], ...] = ()
         self._track_durations: Dict[Tuple[str, str], float] = {}
         self._media_manager = None
 
@@ -290,14 +326,15 @@ class ariaSensorWorker(QThread):
         finally:
             loop.close()
 
-    async def _poll_media(self) -> Tuple[bool, str, str]:
+    async def _poll_media(self) -> Tuple[bool, str, str, Tuple[Tuple[str, str], ...]]:
         if not HAS_WINRT_MEDIA:
-            return False, "", ""
+            return False, "", "", ()
         try:
             if self._media_manager is None:
                 self._media_manager = await MediaManager.request_async()
             sessions = self._media_manager.get_sessions()
             fallback = None
+            all_playing = set()
 
             for session in sessions:
                 info = session.get_playback_info()
@@ -328,7 +365,12 @@ class ariaSensorWorker(QThread):
                 except Exception:
                     pass
 
-                # Cache non-zero duration per track so dur=0s flickers don't interrupt dancing
+                # Record every actively playing session (including non-song videos/lectures)
+                all_playing.add((app_id.lower(), title.lower()))
+
+                if not self.enable_music:
+                    continue
+
                 track_key = (title, artist)
                 if duration_s > 0:
                     self._track_durations[track_key] = duration_s
@@ -344,7 +386,7 @@ class ariaSensorWorker(QThread):
                     self._last_debug_sig = sig
                     verdict = "SONG" if song_ok else "SKIP"
                     print(
-                        f"[aria Media -> {verdict}] app={app_id!r} title={title!r} "
+                        f"[Aria Media -> {verdict}] app={app_id!r} title={title!r} "
                         f"artist={artist!r} dur={int(duration_s)}s",
                         flush=True,
                     )
@@ -354,23 +396,48 @@ class ariaSensorWorker(QThread):
 
                 display = f"{title} · {artist}" if (title and artist) else title
                 if any(z in app_id.lower() for z in ZEN_APP_IDS):
-                    return True, display, "Zen"
-                if fallback is None:
+                    if fallback is None or fallback[2] != "Zen":
+                        fallback = (True, display, "Zen")
+                elif fallback is None:
                     short_app = app_id.split("!")[-1].replace(".exe", "")
                     fallback = (True, display, short_app or "Media")
 
+            playing_tuple = tuple(sorted(all_playing))
             if fallback:
-                return fallback
+                return fallback[0], fallback[1], fallback[2], playing_tuple
+            return False, "", "", playing_tuple
         except Exception:
             self._media_manager = None
-        return False, "", ""
+        return False, "", "", ()
 
     def _poll_hardware(self, now: float) -> None:
         bat = psutil.sensors_battery()
         self._bat_pct = int(round(bat.percent)) if bat else None
         self._plugged = bool(bat.power_plugged) if bat else None
+        self._power_saver = get_windows_power_saver()
         self._cpu_pct = float(psutil.cpu_percent(interval=None))
         self._ram_pct = float(psutil.virtual_memory().percent)
+
+        # Windows Power Saver / Energy Saver Reflex
+        if self.enable_power_saver:
+            if self._last_power_saver is not None and self._power_saver != self._last_power_saver:
+                if self._power_saver:
+                    self.reflex_triggered.emit({
+                        "emotion": "yawn",
+                        "speech": pick_quip("power_saver_on"),
+                        "duration": 4.5,
+                        "log": "Power Saver ON (Eco Ember · 15 FPS)",
+                    })
+                else:
+                    self.reflex_triggered.emit({
+                        "emotion": "proud",
+                        "speech": pick_quip("power_saver_off"),
+                        "duration": 3.8,
+                        "log": "Power Saver OFF (Full flame · 30 FPS)",
+                    })
+            self._last_power_saver = self._power_saver
+        else:
+            self._last_power_saver = self._power_saver
 
         # Battery & Charger Reflexes
         if self.enable_battery and self._bat_pct is not None and self._plugged is not None:
@@ -470,9 +537,10 @@ class ariaSensorWorker(QThread):
             now = time.perf_counter()
             should_emit = False
 
-            raw_playing, media_title, media_app = (
-                await self._poll_media() if self.enable_music else (False, "", "")
-            )
+            if self.enable_music or self.enable_video_watch:
+                raw_playing, media_title, media_app, playing_media = await self._poll_media()
+            else:
+                raw_playing, media_title, media_app, playing_media = False, "", "", ()
 
             prev_music = self._music_active
             if self.enable_music:
@@ -513,11 +581,15 @@ class ariaSensorWorker(QThread):
             if self._music_active != prev_music:
                 should_emit = True
 
-            if self._music_active and media_title and media_title != self._last_emitted_title:  # <-- NEW
-                self._last_emitted_title = media_title                                          # <-- NEW
-                should_emit = True                                                              # <-- NEW
-            elif not self._music_active:                                                        # <-- NEW
+            if self._music_active and media_title and media_title != self._last_emitted_title:
+                self._last_emitted_title = media_title
+                should_emit = True
+            elif not self._music_active:
                 self._last_emitted_title = ""
+
+            if playing_media != self._last_playing_media:
+                self._last_playing_media = playing_media
+                should_emit = True
 
             if now - self._last_hw_poll >= 1.5:
                 self._last_hw_poll = now
@@ -529,14 +601,17 @@ class ariaSensorWorker(QThread):
                     SystemSnapshot(
                         battery_pct=self._bat_pct,
                         plugged=self._plugged,
+                        power_saver=self._power_saver,
                         cpu_pct=self._cpu_pct,
                         ram_pct=self._ram_pct,
                         busy_reason=self._busy_reason,
                         music_playing=self._music_active,
                         media_title=media_title,
                         media_app=media_app,
+                        playing_media=playing_media,
                         media_supported=HAS_WINRT_MEDIA,
                     )
                 )
 
-            await asyncio.sleep(0.35)
+            # Relax media poll slightly when Windows Power Saver is active
+            await asyncio.sleep(0.65 if self._power_saver else 0.35)

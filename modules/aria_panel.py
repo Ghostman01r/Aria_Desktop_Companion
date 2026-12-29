@@ -1,9 +1,8 @@
 """
 Aria — Dark Bento-Grid Control Panel
 Compact, data-driven PySide6 dashboard with animated pill toggle switches,
-segmented mood/placement chips, live status pills, and a Break Guard progress bar.
-
-Adding a new boolean setting later only requires 1 tuple in REFLEX_ROWS or LIFE_ROWS.
+segmented mood/placement chips, live status pills (including Eco Power Saver
+& Context), and a Break Guard progress bar.
 """
 
 from typing import Dict, List, Tuple
@@ -35,17 +34,27 @@ from PySide6.QtWidgets import (
 # Data-driven toggle rows: (setting_key, display_label)
 REFLEX_ROWS: List[Tuple[str, str]] = [
     ("reflex_battery", "Battery & charger"),
+    ("reflex_power_saver", "Power Saver Eco mode"),
     ("reflex_load", "High CPU / RAM"),
     ("reflex_music", "Music dance"),
     ("reflex_beat_sync", "Live beat sync"),
     ("reflex_screenshot", "Screenshot flash"),
 ]
 
-LIFE_ROWS: List[Tuple[str, str]] = [
+CONTEXT_ROWS: List[Tuple[str, str]] = [
+    ("ctx_fullscreen_hide", "FS video hide / app shrink"),
+    ("ctx_auto_focus", "Auto-Focus & Flow Halo"),
+    ("ctx_lecture_mode", "Lecture / chill mode"),
+    ("ctx_reels_guard", "Instagram Reels guard"),
+]
+
+LIFE_PHYSICS_ROWS: List[Tuple[str, str]] = [
     ("reflex_time_rhythm", "Time-of-day glow"),
     ("reflex_wifi", "Wi-Fi / hotspot watch"),
     ("reflex_trash", "Trash-drop recycle"),
     ("reflex_quirks", "Idle quirks"),
+    ("fx_physics", "Flame inertia & drop"),
+    ("fx_hands", "Occasional ember hands"),
 ]
 
 BEHAVIOR_ROWS: List[Tuple[str, str]] = [
@@ -112,11 +121,11 @@ QLabel#CardTitle {
 }
 QLabel#RowLabel {
     color: #d4d4d8;
-    font-size: 12px;
+    font-size: 11px;
 }
 QLabel#Muted {
     color: #8b92a5;
-    font-size: 11px;
+    font-size: 10px;
 }
 QLabel#StatusPill {
     background-color: #1b202e;
@@ -152,7 +161,7 @@ QPushButton#ChipBtn {
     border: 1px solid #293042;
     border-radius: 8px;
     color: #d4d4d8;
-    padding: 5px 6px;
+    padding: 4px 6px;
     font-size: 11px;
     font-weight: 600;
 }
@@ -175,7 +184,7 @@ QPushButton#ActionBtn {
     border: 1px solid #2b3244;
     border-radius: 8px;
     color: #e4e4e7;
-    padding: 5px 10px;
+    padding: 4px 9px;
     font-size: 11px;
     font-weight: 600;
 }
@@ -200,7 +209,7 @@ QPushButton#DangerBtn {
     border: 1px solid #3f262c;
     border-radius: 8px;
     color: #fca5a5;
-    padding: 5px 12px;
+    padding: 4px 11px;
     font-size: 11px;
     font-weight: 600;
 }
@@ -247,7 +256,7 @@ class ToggleSwitch(QAbstractButton):
         self.setCheckable(True)
         self.setChecked(checked)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(34, 18)
+        self.setFixedSize(32, 17)
 
         self._accent = QColor(accent)
         self._off_bg = QColor("#283042")
@@ -259,7 +268,7 @@ class ToggleSwitch(QAbstractButton):
         self.toggled.connect(self._on_toggled)
 
     def sizeHint(self) -> QSize:
-        return QSize(34, 18)
+        return QSize(32, 17)
 
     def _get_knob_pos(self) -> float:
         return self._knob_pos
@@ -277,7 +286,6 @@ class ToggleSwitch(QAbstractButton):
         self._anim.start()
 
     def setCheckedInstant(self, checked: bool) -> None:
-        """Updates switch state without firing signals or sliding animation."""
         self._anim.stop()
         self.blockSignals(True)
         self.setChecked(checked)
@@ -345,8 +353,8 @@ def _make_card(title: str = "") -> Tuple[QFrame, QVBoxLayout]:
     card = QFrame()
     card.setObjectName("BentoCard")
     lay = QVBoxLayout(card)
-    lay.setContentsMargins(12, 10, 12, 10)
-    lay.setSpacing(7)
+    lay.setContentsMargins(11, 9, 11, 9)
+    lay.setSpacing(6)
     if title:
         hdr = QLabel(title)
         hdr.setObjectName("CardTitle")
@@ -383,24 +391,24 @@ class AriaControlPanel(QWidget):
         self.setObjectName("AriaPanel")
         self.setWindowTitle("Aria — Control Panel")
         self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
-        self.setFixedWidth(568)
+        self.setFixedWidth(612)
         self.setStyleSheet(BENTO_QSS)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(11, 11, 11, 11)
+        root.setSpacing(9)
 
         # ------------------------------------------------------------------
-        # 1. Compact Header Strip (Brand + Live Vitals Pills + Say Hi)
+        # 1. Header Strip (Brand + Live Pills + Say Hi)
         # ------------------------------------------------------------------
         header_card = QFrame()
         header_card.setObjectName("HeaderCard")
         hl = QVBoxLayout(header_card)
-        hl.setContentsMargins(12, 10, 12, 10)
-        hl.setSpacing(8)
+        hl.setContentsMargins(11, 9, 11, 9)
+        hl.setSpacing(7)
 
         top_row = QHBoxLayout()
-        top_row.setSpacing(9)
+        top_row.setSpacing(8)
         top_row.addWidget(FlameBadge())
 
         title_col = QVBoxLayout()
@@ -414,8 +422,11 @@ class AriaControlPanel(QWidget):
         top_row.addLayout(title_col)
         top_row.addStretch()
 
+        self.eco_pill = _make_pill("Eco 15fps", "green")
+        self.eco_pill.hide()
         self.time_pill = _make_pill("Evening", "orange")
         self.net_pill = _make_pill("Online", "green")
+        top_row.addWidget(self.eco_pill)
         top_row.addWidget(self.time_pill)
         top_row.addWidget(self.net_pill)
 
@@ -427,32 +438,34 @@ class AriaControlPanel(QWidget):
         hl.addLayout(top_row)
 
         vitals_row = QHBoxLayout()
-        vitals_row.setSpacing(6)
+        vitals_row.setSpacing(5)
         self.bat_pill = _make_pill("Bat —", "neutral")
         self.cpu_pill = _make_pill("CPU —", "neutral")
         self.ram_pill = _make_pill("RAM —", "neutral")
         self.media_pill = _make_pill("No music", "neutral")
+        self.ctx_pill = _make_pill("Context: Normal", "neutral")
         vitals_row.addWidget(self.bat_pill)
         vitals_row.addWidget(self.cpu_pill)
         vitals_row.addWidget(self.ram_pill)
         vitals_row.addWidget(self.media_pill)
+        vitals_row.addWidget(self.ctx_pill)
         vitals_row.addStretch()
         hl.addLayout(vitals_row)
 
         root.addWidget(header_card)
 
         # ------------------------------------------------------------------
-        # 2. 2-Column Bento Grid
+        # 2. 2-Column Bento Grid (3 Balanced Rows = 6 Tiles)
         # ------------------------------------------------------------------
         grid = QGridLayout()
-        grid.setSpacing(10)
+        grid.setSpacing(9)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
 
         # --- Tile 1 (Row 0, Col 0): MOOD & QUICK ACTIONS ---
         mood_card, ml = _make_card("MOOD & QUICK ACTIONS")
         mood_grid = QGridLayout()
-        mood_grid.setSpacing(6)
+        mood_grid.setSpacing(5)
         for i, (key, label, accent) in enumerate(MOOD_CHIPS):
             btn = QPushButton(label)
             btn.setObjectName("ChipBtn")
@@ -465,7 +478,7 @@ class AriaControlPanel(QWidget):
         ml.addLayout(mood_grid)
 
         act_row = QHBoxLayout()
-        act_row.setSpacing(6)
+        act_row.setSpacing(5)
         cuddle_btn = QPushButton("Cuddle")
         cuddle_btn.setObjectName("ActionBtn")
         cuddle_btn.setCursor(Qt.PointingHandCursor)
@@ -482,10 +495,30 @@ class AriaControlPanel(QWidget):
         zip_btn.clicked.connect(
             lambda: (self.aria.flee_cursor(), self.aria.log_event("Zipped across desktop"))
         )
+
+        wave_btn = QPushButton("Wave")
+        wave_btn.setObjectName("ActionBtn")
+        wave_btn.setCursor(Qt.PointingHandCursor)
+        wave_btn.clicked.connect(self.aria.trigger_wave)
+
         act_row.addWidget(cuddle_btn)
         act_row.addWidget(self.sleep_btn)
         act_row.addWidget(zip_btn)
+        act_row.addWidget(wave_btn)
         ml.addLayout(act_row)
+
+        # Compact Break Guard inside Mood & Study column? No—keep Break Guard dedicated in Row 2!
+        # Put Recent Activity preview right here under quick actions so Row 1 & Row 2 stay airy!
+        act_hdr = QLabel("RECENT ACTIVITY")
+        act_hdr.setObjectName("CardTitle")
+        ml.addSpacing(3)
+        ml.addWidget(act_hdr)
+        self.log_labels: List[QLabel] = []
+        for _ in range(3):
+            lbl = QLabel("—")
+            lbl.setStyleSheet("color: #52525b; font-size: 10px;")
+            ml.addWidget(lbl)
+            self.log_labels.append(lbl)
         ml.addStretch()
         grid.addWidget(mood_card, 0, 0)
 
@@ -550,10 +583,11 @@ class AriaControlPanel(QWidget):
             pl.addLayout(self._make_toggle_row(key, label))
         grid.addWidget(place_card, 0, 1)
 
-        # --- Tile 3 (Row 1, Col 0): SYSTEM REFLEXES (data-driven) ---
-        reflex_card, rl = _make_card("SYSTEM REFLEXES")
+        # --- Tile 3 (Row 1, Col 0): SYSTEM & LAPTOP REFLEXES ---
+        reflex_card, rl = _make_card("SYSTEM & LAPTOP REFLEXES")
         for key, label in REFLEX_ROWS:
-            rl.addLayout(self._make_toggle_row(key, label))
+            accent = "#22c55e" if key == "reflex_power_saver" else "#f97316"
+            rl.addLayout(self._make_toggle_row(key, label, accent=accent))
 
         reflex_foot = QHBoxLayout()
         reflex_foot.setSpacing(6)
@@ -569,15 +603,14 @@ class AriaControlPanel(QWidget):
         rl.addLayout(reflex_foot)
         grid.addWidget(reflex_card, 1, 0)
 
-        # --- Tile 4 (Row 1, Col 1): LIFE & DESKTOP (data-driven) ---
-        life_card, ll = _make_card("LIFE & DESKTOP")
-        for key, label in LIFE_ROWS:
+        # --- Tile 4 (Row 1, Col 1): LIFE, PHYSICS & HANDS ---
+        life_card, ll = _make_card("LIFE, PHYSICS & HANDS")
+        for key, label in LIFE_PHYSICS_ROWS:
             ll.addLayout(self._make_toggle_row(key, label))
 
-        ll.addStretch()
         life_foot = QHBoxLayout()
         life_foot.setSpacing(6)
-        self.life_hint = QLabel("Sleepy yawns after 10 PM")
+        self.life_hint = QLabel("Drag fast for embers · Drop to bounce")
         self.life_hint.setObjectName("Muted")
         life_foot.addWidget(self.life_hint, 1)
 
@@ -589,7 +622,16 @@ class AriaControlPanel(QWidget):
         ll.addLayout(life_foot)
         grid.addWidget(life_card, 1, 1)
 
-        # --- Tile 5 (Row 2, Col 0): BREAK GUARD ---
+        # --- Tile 5 (Row 2, Col 0): CONTEXT AWARENESS ---
+        ctx_card, cl = _make_card("CONTEXT AWARENESS")
+        for key, label in CONTEXT_ROWS:
+            cl.addLayout(self._make_toggle_row(key, label, accent="#22d3ee"))
+        self.ctx_detail_label = QLabel("Hides on playing FS video · shrinks on FS app")
+        self.ctx_detail_label.setObjectName("Muted")
+        cl.addWidget(self.ctx_detail_label)
+        grid.addWidget(ctx_card, 2, 0)
+
+        # --- Tile 6 (Row 2, Col 1): STRETCH & WATER GUARD ---
         break_card, bl = _make_card("STRETCH & WATER GUARD")
         bl.addLayout(self._make_toggle_row("stretch_guard_on", "Active break reminders"))
 
@@ -624,18 +666,8 @@ class AriaControlPanel(QWidget):
         )
         streak_foot.addWidget(test_break_btn)
         bl.addLayout(streak_foot)
-        grid.addWidget(break_card, 2, 0)
-
-        # --- Tile 6 (Row 2, Col 1): RECENT ACTIVITY ---
-        log_card, log_l = _make_card("RECENT ACTIVITY")
-        self.log_labels: List[QLabel] = []
-        for _ in range(4):
-            lbl = QLabel("—")
-            lbl.setStyleSheet("color: #52525b; font-size: 11px;")
-            log_l.addWidget(lbl)
-            self.log_labels.append(lbl)
-        log_l.addStretch()
-        grid.addWidget(log_card, 2, 1)
+        bl.addStretch()
+        grid.addWidget(break_card, 2, 1)
 
         root.addLayout(grid)
 
@@ -672,7 +704,7 @@ class AriaControlPanel(QWidget):
 
     def _make_toggle_row(self, key: str, label: str, accent: str = "#f97316") -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setContentsMargins(0, 1, 0, 1)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self._row_label(label), 1)
         sw = ToggleSwitch(checked=bool(self.aria.cfg.get(key, True)), accent=accent)
         sw.toggled.connect(lambda checked, k=key: self._on_switch_toggled(k, checked))
@@ -688,21 +720,17 @@ class AriaControlPanel(QWidget):
         try:
             cfg = self.aria.cfg
 
-            # Data-driven switches
             for key, sw in self._switches.items():
                 sw.setCheckedInstant(bool(cfg.get(key, False)))
 
-            # Mood chips
             cur_mood = self.aria.anim.mood
             for key, btn in self._mood_btns.items():
                 btn.setChecked(key == cur_mood)
 
-            # Placement chips
             cur_move = cfg["roam_mode"]
             for mode, btn in self._move_btns.items():
                 btn.setChecked(mode == cur_move)
 
-            # Sliders
             ph = int(cfg["pet_height"])
             self.size_slider.setValue(ph)
             self.size_val.setText(f"{ph} px")
@@ -711,12 +739,10 @@ class AriaControlPanel(QWidget):
             self.roam_slider.setValue(ri)
             self.roam_val.setText(f"{ri} s")
 
-            # Auto-sleep chips
             cur_idle = int(cfg["auto_sleep_sec"])
             for sec, btn in self._idle_btns.items():
                 btn.setChecked(sec == cur_idle)
 
-            # Stretch guard chips + progress bar
             cur_min = int(cfg["stretch_interval_min"])
             for mins, btn in self._stretch_btns.items():
                 btn.setChecked(mins == cur_min)
@@ -729,10 +755,13 @@ class AriaControlPanel(QWidget):
                 pct = 0
             self.streak_bar.setValue(pct)
 
-            # Audio sync status
             self.beat_status_label.setText(self.aria.dance.status_text())
 
-            # Header status pills
+            # Eco Power Saver badge
+            eco_on = self.aria.is_power_saver_active()
+            self.eco_pill.setVisible(eco_on)
+
+            # Time-of-day & Network pills
             period = self.aria.life.time_period_name()
             self.time_pill.setText(period)
             self.time_pill.setProperty(
@@ -745,14 +774,14 @@ class AriaControlPanel(QWidget):
             self.net_pill.setProperty("tone", "red" if offline else "green")
             _repolish(self.net_pill)
 
-            # Vitals strip
+            # Vitals & Context strip
             snap = self.aria.latest_snap
             if snap.battery_pct is not None:
-                bolt = "⚡" if snap.plugged else ""
+                bolt = "⚡" if snap.plugged else ("🍃" if eco_on else "")
                 self.bat_pill.setText(f"Bat {snap.battery_pct}%{bolt}")
                 bat_tone = (
                     "red" if (not snap.plugged and snap.battery_pct <= 20)
-                    else "green" if snap.plugged
+                    else "green" if (snap.plugged or eco_on)
                     else "neutral"
                 )
             else:
@@ -780,35 +809,45 @@ class AriaControlPanel(QWidget):
                 self.media_pill.setProperty("tone", "neutral")
             _repolish(self.media_pill)
 
-            # Header subtitle & Sleep button label
+            ctx_txt = self.aria.context.status_text()
+            self.ctx_pill.setText(ctx_txt)
+            ctx_tone = (
+                "cyan" if ("Focus" in ctx_txt or "Study" in ctx_txt or "Flow" in ctx_txt)
+                else "orange" if ("Lecture" in ctx_txt or "FS Video" in ctx_txt or "FS App" in ctx_txt)
+                else "neutral"
+            )
+            self.ctx_pill.setProperty("tone", ctx_tone)
+            _repolish(self.ctx_pill)
+            self.ctx_detail_label.setText(ctx_txt)
+
             is_sleep = cur_mood == "sleep"
             self.sleep_btn.setText("Wake Up" if is_sleep else "Sleep")
             mode_names = {"wander": "Free Roam", "perch": "Perching", "stay": "Pinned"}
+            eco_suffix = " · Eco 15 FPS" if eco_on else ""
             self.status_label.setText(
-                f"{cur_mood.capitalize()} · {mode_names.get(cur_move, 'Active')}"
+                f"{cur_mood.capitalize()} · {mode_names.get(cur_move, 'Active')}{eco_suffix}"
             )
 
-            # Recent activity (newest 4)
-            logs = self.aria.activity_log[-4:][::-1]
+            logs = self.aria.activity_log[-3:][::-1]
             for i, lbl in enumerate(self.log_labels):
                 if i < len(logs):
                     text = logs[i]
-                    if len(text) > 40:
-                        text = text[:39] + "…"
+                    if len(text) > 39:
+                        text = text[:38] + "…"
                     lbl.setText(text)
                     lbl.setStyleSheet(
-                        "color: #e4e4e7; font-size: 11px;"
+                        "color: #e4e4e7; font-size: 10px;"
                         if i == 0
-                        else "color: #71717a; font-size: 11px;"
+                        else "color: #71717a; font-size: 10px;"
                     )
                 else:
                     lbl.setText("—")
-                    lbl.setStyleSheet("color: #3f3f46; font-size: 11px;")
+                    lbl.setStyleSheet("color: #3f3f46; font-size: 10px;")
         finally:
             self._syncing = False
 
     # ------------------------------------------------------------------
-    # Control Handlers (all route cleanly through aria.set_setting)
+    # Control Handlers
     # ------------------------------------------------------------------
     def _on_switch_toggled(self, key: str, checked: bool) -> None:
         if self._syncing:
@@ -848,11 +887,9 @@ class AriaControlPanel(QWidget):
         self.aria.set_setting("stretch_interval_min", mins)
 
     def _test_speech(self) -> None:
-        self.aria.react_from_ai({
-            "emotion": "proud",
-            "speech": "Bento control panel looking sharp, boss!",
-            "duration": 4.2,
-        })
+        self.aria.trigger_wave(
+            speech="Hey boss! Context, physics & ember hands online!"
+        )
 
     def _toggle_sleep(self) -> None:
         if self.aria.anim.mood == "sleep":

@@ -1,6 +1,7 @@
 """
 Aria — Free-roaming Windows Desktop Flame Companion
-Body + Tray Menu + Dark Bento Control Panel + Live Windows Reflexes + 15-Move Dance Engine
+Body + Tray Menu + Dark Bento Control Panel + Context Awareness + Living Flame Physics
++ Windows Power Saver Eco Mode + Occasional Expressive Ember Hands
 
 Flame geometry, morphing eyes, mood tinting, and spring physics ported from
 "Mac Island & Dock" by caliberda (https://github.com/cesarkali), GPL-3.0.
@@ -38,6 +39,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
+from aria_context import ContextEngine, ReelsGuard
 from aria_dance import DanceEngine
 from aria_interact import (
     InteractEngine,
@@ -47,22 +49,24 @@ from aria_interact import (
 )
 from aria_life import LifeEngine, NetWatcher, OFFLINE_QUIPS, ONLINE_QUIPS
 from aria_panel import AriaControlPanel
+from aria_physics import PhysicsEngine
 from aria_screenshot import FlashEffect, ScreenshotWatcher, pick_screenshot_quip
 from aria_sensors import SystemSnapshot, ariaSensorWorker
 from aria_wellness import StretchWaterGuard, pick_stretch_quip
+from aria_game import GameEngine, GamePose
 
 SETTINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aria_settings.json")
 
 # Single source of truth for all persisted settings.
-# Adding a new setting later = 1 line here + 1 hook (if needed) + 1 row in aria_panel.py.
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "pet_height": 108.0,
-    "roam_mode": "wander",       # "wander", "perch", "stay"
+    "roam_mode": "wander",        # "wander", "perch", "stay"
     "roam_interval": 20.0,
     "auto_sleep_sec": 0,
     "show_bubbles": True,
     "track_cursor": True,
     "reflex_battery": True,
+    "reflex_power_saver": True,   # Windows Power Saver -> Eco Ember (15 FPS)
     "reflex_load": True,
     "reflex_music": True,
     "reflex_beat_sync": True,
@@ -71,7 +75,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "reflex_wifi": True,
     "reflex_trash": True,
     "reflex_quirks": True,
+    "ctx_fullscreen_hide": True,  # Hide on playing FS video; shrink on FS apps
+    "ctx_auto_focus": True,       # Auto-Focus on code/study apps + Flow-State Halo
+    "ctx_lecture_mode": True,     # Lecture/video chill mode
+    "fx_physics": True,           # Drag inertia, ember trail, gravity drop bounce
+    "fx_hands": True,             # Occasional expressive ember hands
     "stretch_guard_on": True,
+    "ctx_reels_guard": True,
     "stretch_interval_min": 50,
 }
 
@@ -186,7 +196,7 @@ class LookParams:
 
 @dataclass
 class ComposedPose:
-    """Unified transform accumulator across all feature modules (dance, life, interact, future context)."""
+    """Unified transform accumulator across all feature modules."""
     x: float = 0.0
     y: float = 0.0
     sx: float = 1.0
@@ -381,8 +391,15 @@ class AriaAnim:
     def emotion_active(self, now: float) -> bool:
         return self.emotion is not None and (now - self.emotion_at) < self.emotion_life
 
-    def step(self, now: float, dt: float, look_x: float, look_y: float) -> None:
-        dt = clamp(dt, 0.0, 0.1)
+    def step(
+        self,
+        now: float,
+        dt: float,
+        look_x: float,
+        look_y: float,
+        eco_mode: bool = False,
+    ) -> None:
+        dt = clamp(dt, 0.0, 0.12)
         feeling = self.emotion_active(now)
         if not feeling:
             self.emotion = None
@@ -432,14 +449,14 @@ class AriaAnim:
         sleepy = self.mood == "sleep"
         if now >= self.gust_at and (now - self.gust_start) >= self.gust_len:
             self.gust_start = now
-            self.gust_len = random.uniform(1.6, 2.4) if sleepy else random.uniform(0.7, 1.3)
+            self.gust_len = random.uniform(1.6, 2.4) if (sleepy or eco_mode) else random.uniform(0.7, 1.3)
             self.gust_at = now + self.gust_len + (
-                random.uniform(5.0, 9.0) if sleepy else random.uniform(2.0, 4.5)
+                random.uniform(5.0, 9.0) if (sleepy or eco_mode) else random.uniform(2.0, 4.5)
             )
         gust = 0.0
         if self.gust_len > 0 and (now - self.gust_start) < self.gust_len:
             k = math.sin(math.pi * (now - self.gust_start) / self.gust_len)
-            gust = k * k * (0.45 if sleepy else 1.0)
+            gust = k * k * (0.45 if (sleepy or eco_mode) else 1.0)
 
         lively = (
             feeling
@@ -447,7 +464,8 @@ class AriaAnim:
             or abs(self.move_lean) > 0.05
             or self.mood in ("music", "cpu")
         )
-        wanted = max(0.32 if not sleepy else 0.15, gust, 1.0 if lively else 0.0)
+        base_flare = 0.15 if sleepy else 0.20 if eco_mode else 0.32
+        wanted = max(base_flare, gust, 1.0 if lively else 0.0)
         self.flare += (wanted - self.flare) * (
             1.0 - math.exp(-dt * (10.0 if wanted > self.flare else 7.0))
         )
@@ -456,6 +474,7 @@ class AriaAnim:
             0.45 if sleepy
             else 1.5 if self.mood == "cpu"
             else 1.2 if self.mood == "music"
+            else 0.65 if eco_mode
             else 0.75 if self.mood in ("tired", "bored")
             else 1.0
         )
@@ -705,6 +724,32 @@ class AriaCompanion(QWidget):
 
         self.interact = InteractEngine(trash_enabled=self.cfg["reflex_trash"])
         self.interact_pose = self.interact.step(now, 0.016, self.cfg["pet_height"])
+        # Tip: set debug_fast=True once to test the full cycle in ~30 seconds, then set back to False
+        self.reels_guard = ReelsGuard(debug_fast=False)
+        self.reels_guard.enabled = bool(self.cfg.get("ctx_reels_guard", True))
+
+        self.context = ContextEngine(
+            enable_fullscreen_hide=self.cfg["ctx_fullscreen_hide"],
+            enable_auto_focus=self.cfg["ctx_auto_focus"],
+            enable_lecture_mode=self.cfg["ctx_lecture_mode"],
+        )
+        self.context_pose, _ = self.context.step(
+            now, 0.016, set(), 0.0, "idle", False, ()
+        )
+
+        self.physics = PhysicsEngine(
+            enable_physics=self.cfg["fx_physics"],
+            enable_hands=self.cfg["fx_hands"],
+        )
+        self.physics_pose, _ = self.physics.step(
+            now, 0.016, self.cfg["pet_height"], False, "idle", False, False
+        )
+        self.game = GameEngine()
+        self.game_pose = GamePose()
+        self._eco_blend = 0.0
+        self._cur_timer_ms = 33
+        self._hidden_for_fs = False
+        self._compact_for_fs = False
 
         self.net_watcher = NetWatcher(enabled=self.cfg["reflex_wifi"], parent=self)
         self.net_watcher.status_changed.connect(self._on_net_status_changed)
@@ -720,6 +765,7 @@ class AriaCompanion(QWidget):
 
         # Speech bubble state
         self.speech_text = ""
+        self.speech_at = 0.0
         self.speech_until = 0.0
 
         # Roaming & perching state
@@ -747,7 +793,7 @@ class AriaCompanion(QWidget):
         start_y = screen.bottom() - self.height() + 34
         self.move(start_x, start_y)
 
-        # System Tray Icon (only place context menu opens)
+        # System Tray Icon
         self.tray = QSystemTrayIcon(create_flame_tray_icon(), self)
         self.tray.setToolTip("Aria — Left-click for Panel, Right-click for Menu")
         self.tray.activated.connect(self._on_tray_activated)
@@ -759,6 +805,7 @@ class AriaCompanion(QWidget):
         # Background Windows Sensor Thread
         self.sensors = ariaSensorWorker(cpu_limit=85, ram_limit=88, low_battery=20, parent=self)
         self.sensors.enable_battery = self.cfg["reflex_battery"]
+        self.sensors.enable_power_saver = self.cfg["reflex_power_saver"]
         self.sensors.enable_load = self.cfg["reflex_load"]
         self.sensors.enable_music = self.cfg["reflex_music"]
         self.sensors.snapshot_updated.connect(self._on_sensor_snapshot)
@@ -770,6 +817,7 @@ class AriaCompanion(QWidget):
             "roam_interval": self._hook_roam_interval,
             "show_bubbles": self._hook_show_bubbles,
             "reflex_battery": lambda v: setattr(self.sensors, "enable_battery", v),
+            "reflex_power_saver": self._hook_power_saver,
             "reflex_load": lambda v: setattr(self.sensors, "enable_load", v),
             "reflex_music": lambda v: setattr(self.sensors, "enable_music", v),
             "reflex_beat_sync": self.dance.set_beat_sync_enabled,
@@ -778,29 +826,41 @@ class AriaCompanion(QWidget):
             "reflex_wifi": self._hook_wifi,
             "reflex_trash": lambda v: setattr(self.interact, "trash_enabled", v),
             "reflex_quirks": lambda v: setattr(self.life, "enable_quirks", v),
+            "ctx_fullscreen_hide": lambda v: setattr(self.context, "enable_fullscreen_hide", v),
+            "ctx_auto_focus": lambda v: setattr(self.context, "enable_auto_focus", v),
+            "ctx_lecture_mode": lambda v: setattr(self.context, "enable_lecture_mode", v),
+            "fx_physics": lambda v: setattr(self.physics, "enable_physics", v),
+            "fx_hands": lambda v: setattr(self.physics, "enable_hands", v),
             "stretch_guard_on": self._hook_stretch_on,
             "stretch_interval_min": self._hook_stretch_interval,
         }
 
         self.log_event("Aria woke up on your desktop")
 
-        # 30 FPS animation loop
+        # Dynamic FPS loop (30 FPS normal, 15 FPS in Windows Power Saver Eco mode)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(33)
+        self.timer.start(self._cur_timer_ms)
 
         QTimer.singleShot(
             900,
-            lambda: self.react_from_ai({
-                "emotion": "smile",
-                "speech": "Aria online! Click the tray flame anytime for settings.",
-                "duration": 5.0,
-            }),
+            lambda: self.trigger_wave(
+                speech="Aria online! Click the tray flame anytime for settings."
+            ),
         )
 
     # -----------------------------------------------------------------------
     # Centralized Config & Setting Hooks
     # -----------------------------------------------------------------------
+    def is_power_saver_active(self) -> bool:
+        return bool(self.cfg["reflex_power_saver"] and self.latest_snap.power_saver)
+
+    def _sync_fps_for_power_mode(self) -> None:
+        target_ms = 66 if self.is_power_saver_active() else 33
+        if target_ms != self._cur_timer_ms:
+            self._cur_timer_ms = target_ms
+            self.timer.setInterval(target_ms)
+
     def _coerce_setting(self, key: str, value: Any) -> Any:
         default = DEFAULT_SETTINGS[key]
         if isinstance(default, bool):
@@ -844,7 +904,6 @@ class AriaCompanion(QWidget):
             pass
 
     def set_setting(self, key: str, value: Any, *, debounced: bool = False) -> None:
-        """Single entry point to update any setting, notify its module, save, and sync UI."""
         if key not in DEFAULT_SETTINGS:
             return
         val = self._coerce_setting(key, value)
@@ -862,12 +921,25 @@ class AriaCompanion(QWidget):
         if self.panel and self.panel.isVisible():
             self.panel.sync_from_aria()
 
+        if key == "ctx_reels_guard":
+         self.reels_guard.enabled = bool(value)
+         if not self.reels_guard.enabled:
+             self.reels_guard.overlay.stop_blocking()
+             if getattr(self, "_rg_home_pos", None) is not None:
+                 hx, hy = self._rg_home_pos
+                 self.move(hx, hy)
+                 self._rg_home_pos = None
+
     def _hook_roam_interval(self, val: float) -> None:
         self.next_wander_at = time.perf_counter() + float(val)
 
     def _hook_show_bubbles(self, enabled: bool) -> None:
         if not enabled:
             self.speech_text = ""
+
+    def _hook_power_saver(self, enabled: bool) -> None:
+        self.sensors.enable_power_saver = enabled
+        self._sync_fps_for_power_mode()
 
     def _hook_wifi(self, enabled: bool) -> None:
         self.life.enable_wifi = enabled
@@ -918,6 +990,7 @@ class AriaCompanion(QWidget):
     # Reflex & AI Reaction Hooks
     # -----------------------------------------------------------------------
     def react_from_ai(self, payload: dict) -> None:
+        now = time.perf_counter()
         mood = payload.get("mood")
         if mood in MOOD_LOOKS:
             self.anim.mood = mood
@@ -925,6 +998,13 @@ class AriaCompanion(QWidget):
         emotion = payload.get("emotion")
         if emotion in EMOTION_LIFE:
             self.anim.emote(emotion)
+            # Trigger occasional ember hands naturally on matching emotions
+            if emotion in ("proud", "bliss"):
+                self.physics.trigger_hands("cheer", now, 1.55)
+            elif emotion == "hydrate":
+                self.physics.trigger_hands("stretch", now, 1.9)
+            elif emotion == "startled":
+                self.physics.trigger_hands("shield", now, 1.1)
 
         move_cmd = payload.get("move")
         if move_cmd == "flee_cursor":
@@ -949,6 +1029,17 @@ class AriaCompanion(QWidget):
         if self.panel and self.panel.isVisible():
             self.panel.sync_from_aria()
 
+    def trigger_wave(self, speech: str = "Hey there, boss!") -> None:
+        now = time.perf_counter()
+        if self.anim.mood == "sleep":
+            self.anim.mood = "idle"
+            self.manual_mood_lock = False
+            self.auto_slept = False
+        self.anim.emote("smile", 1.8)
+        self.physics.trigger_hands("wave", now, 1.85)
+        if speech:
+            self.say(speech, 4.2)
+
     def _on_sensor_reflex(self, payload: dict) -> None:
         if payload.get("log"):
             self.log_event(payload["log"])
@@ -960,6 +1051,7 @@ class AriaCompanion(QWidget):
 
     def _on_sensor_snapshot(self, snap: SystemSnapshot) -> None:
         self.latest_snap = snap
+        self._sync_fps_for_power_mode()
 
         # Feature #10: Track-change spin + log note
         if self.cfg["reflex_music"] and snap.music_playing and snap.media_title:
@@ -976,45 +1068,51 @@ class AriaCompanion(QWidget):
         elif not snap.music_playing:
             self.last_song_title = ""
 
-        if self.manual_mood_lock or self.auto_slept:
+        if self.manual_mood_lock or self.auto_slept or self.context.auto_focus_owned:
             if self.panel and self.panel.isVisible():
                 self.panel.sync_from_aria()
             return
 
-        if self.cfg["reflex_load"] and snap.busy_reason:
-            target = "cpu"
-        elif (
-            self.cfg["reflex_battery"]
-            and snap.battery_pct is not None
-            and snap.plugged is False
-            and snap.battery_pct <= 20
-        ):
-            target = "tired"
-        elif self.cfg["reflex_music"] and snap.music_playing:
-            target = "music"
-        else:
-            target = "idle"
-
+        target = self._compute_auto_mood(snap)
         if self.anim.mood != target:
             self.anim.mood = target
 
         if self.panel and self.panel.isVisible():
             self.panel.sync_from_aria()
 
+    def _compute_auto_mood(self, snap: SystemSnapshot) -> str:
+        if self.cfg["reflex_load"] and snap.busy_reason:
+            return "cpu"
+        if (
+            self.cfg["reflex_battery"]
+            and snap.battery_pct is not None
+            and snap.plugged is False
+            and snap.battery_pct <= 20
+        ):
+            return "tired"
+        if self.cfg["reflex_music"] and snap.music_playing:
+            return "music"
+        return "idle"
+
     def say(self, text: str, duration: float = 5.0) -> None:
         if not self.cfg["show_bubbles"]:
             return
+        now = time.perf_counter()
         self.speech_text = text
-        self.speech_until = time.perf_counter() + max(1.5, duration)
+        self.speech_at = now
+        self.speech_until = now + max(1.5, duration)
 
     def set_mood(self, mood: str, log_note: Optional[str] = None) -> None:
         if mood not in MOOD_LOOKS:
             return
         self.anim.mood = mood
         self.manual_mood_lock = mood in ("focus", "sleep")
+        if mood != "focus":
+            self.context.auto_focus_owned = False
         self.auto_slept = False
         if mood == "sleep":
             self.glide_dur = 0.0
+            self.physics.cancel_drop()
             self.say("Zzz... poke me when you need me.", 3.0)
         elif mood == "focus":
             self.say("Focus mode on. Keeping it cool and quiet.", 3.5)
@@ -1033,6 +1131,7 @@ class AriaCompanion(QWidget):
         self.manual_mood_lock = False
         self.auto_slept = False
         self.anim.emote("startled")
+        self.physics.trigger_hands("wave", time.perf_counter(), 1.5)
         self.say("Whoa! I'm awake, I'm awake!", 3.5)
         self.log_event(note)
         if self.panel and self.panel.isVisible():
@@ -1090,7 +1189,9 @@ class AriaCompanion(QWidget):
             self.log_event("Internet reconnected" if online else "Internet dropped")
             return
         if online:
-            self.anim.burst(time.perf_counter(), 8, 0.9, 1.15)
+            now = time.perf_counter()
+            self.anim.burst(now, 8, 0.9, 1.15)
+            self.physics.trigger_hands("wave", now, 1.6)
             self.react_from_ai({
                 "emotion": "proud",
                 "speech": random.choice(ONLINE_QUIPS),
@@ -1126,6 +1227,7 @@ class AriaCompanion(QWidget):
             self.prev_roam_mode = self.cfg["roam_mode"]
             self.cfg["roam_mode"] = "stay"
             self.glide_dur = 0.0
+            self.physics.cancel_drop()
             self._peek_return_pos = None
             self.save_settings()
             self.anim.emote("smile", 1.1)
@@ -1149,11 +1251,68 @@ class AriaCompanion(QWidget):
         })
         self.log_event("Got shaken dizzy!")
 
+    def start_mini_game(self, via_poke: bool = False) -> None:
+        now = time.perf_counter()
+        if self.anim.mood == "sleep":
+            self.anim.mood = "idle"
+            self.manual_mood_lock = False
+            self.auto_slept = False
+        self.glide_dur = 0.0
+        self.physics.cancel_drop()
+        self._peek_return_pos = None
+        evt = self.game.start(now, self.x(), self.y(), via_poke=via_poke)
+        self._handle_game_event(evt)
+
+    def _handle_game_event(self, evt: Optional[dict]) -> None:
+        if not evt:
+            return
+        now = time.perf_counter()
+        etype = evt.get("type")
+        hand = evt.get("hand")
+        if hand:
+            self.physics.trigger_hands(hand, now, 1.45)
+
+        if etype == "start":
+            self.anim.emote("giggle", 1.4)
+            self.anim.burst(now, 7, 0.85, 1.15)
+            self.say(evt["speech"], 4.2)
+            self.log_event(f"Started game: {evt['label']}")
+        elif etype == "hit":
+            self.anim.emote("startled", 0.9)
+            self.anim.burst(now, 8, 0.8, 1.25)
+            self.say(evt["speech"], 3.0)
+        elif etype == "blink":
+            self.anim.emote("giggle", 1.1)
+            self.anim.burst(now, 10, 0.85, 1.35)
+            self.say(evt["speech"], 3.2)
+        elif etype == "exhausted":
+            self.anim.emote("yawn", 1.8)
+            self.say(evt["speech"], 3.4)
+        elif etype == "taunt":
+            self.anim.emote("smile", 1.0)
+            self.say(evt["speech"], 2.2)
+        elif etype == "win":
+            self.anim.emote("proud", 2.4)
+            self.anim.burst(now, 12, 1.0, 1.4)
+            self.say(evt["speech"], 4.8)
+            self.log_event(f"Caught Aria ({evt['mode']} in {evt['elapsed']:.1f}s)")
+        elif etype == "lose":
+            self.anim.emote("proud", 2.2)
+            self.anim.burst(now, 9, 0.95, 1.25)
+            self.say(evt["speech"], 4.5)
+            self.log_event(f"Aria won ({evt['mode']})")
+        elif etype == "cancel":
+            self.say(evt["speech"], 2.8)
+            self.log_event(evt["reason"])
+
     def trigger_test_quirk(self) -> None:
         now = time.perf_counter()
         picked = self.life.trigger_quirk(now, can_peek=(self.cfg["roam_mode"] == "wander"))
         if picked == "peek":
             self._start_edge_peek(now)
+        elif picked == "stretch":
+            self.physics.trigger_hands("stretch", now, 1.65)
+            self.log_event("Micro-quirk: stretch")
         elif picked:
             self.log_event(f"Micro-quirk: {picked}")
 
@@ -1161,6 +1320,7 @@ class AriaCompanion(QWidget):
         if mode not in VALID_ROAM_MODES:
             return
         self.cfg["roam_mode"] = mode
+        self.physics.cancel_drop()
         self.save_settings()
         if mode == "perch":
             self.log_event("Movement set to Perch on Active Window")
@@ -1181,6 +1341,7 @@ class AriaCompanion(QWidget):
     # Movement & Perching
     # -----------------------------------------------------------------------
     def glide_to(self, x: float, y: float, duration: float = 1.4) -> None:
+        self.physics.cancel_drop()
         self.glide_start = QPointF(self.x(), self.y())
         self.glide_target = QPointF(x, y)
         self.glide_t0 = time.perf_counter()
@@ -1257,27 +1418,145 @@ class AriaCompanion(QWidget):
             self.glide_to(tx, ty, 0.9)
 
     # -----------------------------------------------------------------------
-    # Main Tick (30 FPS)
+    # Main Tick (30 FPS normal / 15 FPS Power Saver Eco)
     # -----------------------------------------------------------------------
     def tick(self) -> None:
         now = time.perf_counter()
-        dt = clamp(now - self.last_frame, 0.001, 0.1)
+        dt = clamp(now - self.last_frame, 0.001, 0.12)
         self.last_frame = now
         idle_sec = get_windows_idle_seconds()
         pet_h = self.cfg["pet_height"]
         roam_mode = self.cfg["roam_mode"]
+        eco_on = self.is_power_saver_active()
+
+        # Smooth Eco Ember blend
+        tgt_eco = 1.0 if eco_on else 0.0
+        self._eco_blend += (tgt_eco - self._eco_blend) * (1.0 - math.exp(-dt * 4.0))
 
         if self.cfg["auto_sleep_sec"] > 0:
             if idle_sec >= self.cfg["auto_sleep_sec"] and self.anim.mood != "sleep":
                 self.anim.mood = "sleep"
                 self.auto_slept = True
                 self.glide_dur = 0.0
+                self.physics.cancel_drop()
                 self.log_event("Fell asleep while you were away")
             elif idle_sec < 2.0 and self.auto_slept and self.anim.mood == "sleep":
                 self.wake_up("Woke up: you came back")
 
+        # Cursor position & velocity (used for eye tracking, petting, and typing stealth)
+        cur = QCursor.pos()
+        mouse_move = math.hypot(cur.x() - self.last_cursor.x(), cur.y() - self.last_cursor.y())
+        self.last_cursor = cur
+
+        # Step Context-Awareness Engine (#2-#8)
+        own_hwnds = {int(self.winId())}
+        if self.panel is not None:
+            own_hwnds.add(int(self.panel.winId()))
+        self.context_pose, ctx_evt = self.context.step(
+            now=now,
+            dt=dt,
+            own_hwnds=own_hwnds,
+            idle_sec=idle_sec,
+            mood=self.anim.mood,
+            manual_mood_lock=self.manual_mood_lock,
+            playing_media=self.latest_snap.playing_media,
+        )
+        rg_ev = self.reels_guard.step(
+            dt,
+            playing_media="",
+            suppress=(self.anim.mood == "sleep" or self.game.active),
+        )
+        if rg_ev:
+            if rg_ev.move_target:
+                if not hasattr(self, "_rg_home_pos") or self._rg_home_pos is None:
+                    self._rg_home_pos = (self.x(), self.y())
+                tx, ty = rg_ev.move_target
+                self.move(int(tx - self.width() * 0.5), int(ty - self.height() * 0.55))
+                self.raise_()
+            elif rg_ev.return_home and getattr(self, "_rg_home_pos", None) is not None:
+                hx, hy = self._rg_home_pos
+                self.move(hx, hy)
+                self._rg_home_pos = None
+
+            if rg_ev.speech:
+                self.say(rg_ev.speech, duration=rg_ev.duration)
+            if rg_ev.emotion and hasattr(self.anim, "trigger_emotion"):
+                self.anim.trigger_emotion(rg_ev.emotion, 4.5)
+            if rg_ev.hand and hasattr(self.physics, "trigger_hand"):
+                self.physics.trigger_hand(rg_ev.hand, 3.8)
+        
+        if ctx_evt:
+            ctype = ctx_evt.get("type")
+            if ctype == "auto_focus_on":
+                self.anim.mood = "focus"
+                self.log_event("Auto-Focus engaged (study/code)")
+            elif ctype == "auto_focus_off":
+                if not self.manual_mood_lock:
+                    self.anim.mood = self._compute_auto_mood(self.latest_snap)
+                    self.log_event("Auto-Focus released")
+
+        # Fullscreen video spark-vanish/bloom vs fullscreen app compact shrink
+        want_hide_fs = self.context_pose.hide_for_fullscreen
+        if want_hide_fs and not self._hidden_for_fs:
+            self._hidden_for_fs = True
+            self.log_event("Tucked away for fullscreen video")
+        elif not want_hide_fs and self._hidden_for_fs:
+            self._hidden_for_fs = False
+            self.show()
+            self.log_event("Returned from fullscreen video")
+
+        want_compact_fs = self.context_pose.fs_app_compact
+        if want_compact_fs != self._compact_for_fs:
+            self._compact_for_fs = want_compact_fs
+            if want_compact_fs and not want_hide_fs:
+                self.log_event("Shrunk for fullscreen app")
+
+        # Step Living Flame Physics & Expressive Ember Hands
+        self.physics_pose, drop_y = self.physics.step(
+            now=now,
+            dt=dt,
+            h=pet_h,
+            is_dragging=self.dragging,
+            mood=self.anim.mood,
+            power_saver=eco_on,
+            hide_target=want_hide_fs,
+        )
+        if drop_y is not None and not self.dragging:
+            self.move(self.x(), drop_y)
+
+        # Hide native window completely once spark-vanish finishes so clicks pass straight through
+        if want_hide_fs and self.physics.vis_blend <= 0.02:
+            if self.isVisible():
+                self.hide()
+            return
+        elif not want_hide_fs and not self.isVisible():
+            self.show()
+
+        # Step Cursor-Dodge Mini-Game
+        if self.game.active and (want_hide_fs or self.anim.mood == "sleep"):
+            self._handle_game_event(self.game.cancel("Game paused"))
+        screen_geom = QGuiApplication.primaryScreen().availableGeometry()
+        self.game_pose, game_xy, game_evt = self.game.step(
+            now=now,
+            dt=dt,
+            h=pet_h,
+            win_pos=self.pos(),
+            center=self.center,
+            win_w=self.width(),
+            win_h=self.height(),
+            cursor_pos=cur,
+            screen_rect=screen_geom,
+            mouse_move_px=mouse_move,
+        )
+        if game_xy is not None:
+            self.move(game_xy[0], game_xy[1])
+        if game_evt:
+            self._handle_game_event(game_evt)
+
+
+        # Gliding movement
         vx_lean = 0.0
-        if not self.dragging and self.glide_dur > 0:
+        if not self.dragging and not self.physics.dropping and self.glide_dur > 0:
             p = (now - self.glide_t0) / self.glide_dur
             if p >= 1.0:
                 self.move(int(self.glide_target.x()), int(self.glide_target.y()))
@@ -1292,7 +1571,9 @@ class AriaCompanion(QWidget):
 
         self.anim.move_lean += (vx_lean - self.anim.move_lean) * (1.0 - math.exp(-dt * 10.0))
 
-        if not self.dragging and self.anim.mood != "sleep":
+        # Pause random wandering during Sleep, Lecture/Chill Mode, or Power Saver Eco
+        calm_hold = self.context_pose.chill_active or eco_on or self.game.active
+        if not self.dragging and not self.physics.dropping and self.anim.mood != "sleep" and not calm_hold:
             if roam_mode == "wander" and self.glide_dur == 0 and now >= self.next_wander_at:
                 self.glide_to_random_spot()
                 self.next_wander_at = now + self.cfg["roam_interval"] * random.uniform(0.8, 1.3)
@@ -1302,7 +1583,6 @@ class AriaCompanion(QWidget):
 
         look_x, look_y = 0.0, 0.0
         if self.cfg["track_cursor"]:
-            cur = QCursor.pos()
             flame_global = self.mapToGlobal(self.center.toPoint())
             dx = cur.x() - flame_global.x()
             dy = cur.y() - flame_global.y()
@@ -1312,8 +1592,6 @@ class AriaCompanion(QWidget):
                 share = min(1.0, dist / 190.0)
                 look_x, look_y = (dx / dist) * share, (dy / dist) * share
 
-            mouse_move = math.hypot(cur.x() - self.last_cursor.x(), cur.y() - self.last_cursor.y())
-            self.last_cursor = cur
             pet_radius = max(48.0, pet_h * 0.52)
             if not self.dragging and dist < pet_radius and 1.5 < mouse_move < 40.0 and self.anim.mood != "sleep":
                 self.anim.pet(dt)
@@ -1348,10 +1626,12 @@ class AriaCompanion(QWidget):
             dt,
             self.anim.mood == "music",
             pet_h,
-            allow_audio=(self.cfg["reflex_beat_sync"] and not low_bat),
+            allow_audio=(self.cfg["reflex_beat_sync"] and not low_bat and not eco_on),
         )
         if self.dance.just_sparkled:
             self.anim.burst(now, 7, 0.9, 1.0)
+            if self.dance.move == "joy":
+                self.physics.trigger_hands("cheer", now, 1.5)
 
         # Return from Edge Peek after holding
         if self._peek_return_pos is not None and now >= self._peek_until:
@@ -1362,10 +1642,12 @@ class AriaCompanion(QWidget):
         # Step Life & Interact engines
         is_busy = (
             self.dragging
+            or self.physics.dropping
             or self.glide_dur > 0
             or self.anim.emotion_active(now)
             or self.interact.drop_hover
             or self._peek_return_pos is not None
+            or calm_hold
         )
         self.life_pose, life_evt = self.life.step(
             now=now,
@@ -1393,9 +1675,13 @@ class AriaCompanion(QWidget):
             elif etype == "peek":
                 self._start_edge_peek(now)
 
+        # Trigger stretch ember hands when auto-stretch quirk starts
+        if self.life._quirk == "stretch" and (now - self.life._quirk_at) < 0.08:
+            self.physics.trigger_hands("stretch", now, 1.65)
+
         self.interact_pose = self.interact.step(now, dt, pet_h)
 
-        self.anim.step(now, dt, look_x, look_y)
+        self.anim.step(now, dt, look_x, look_y, eco_mode=eco_on)
         self.update()
 
     # -----------------------------------------------------------------------
@@ -1457,22 +1743,36 @@ class AriaCompanion(QWidget):
 
         cuddle_act = QAction("Cuddle (Bliss)", menu)
         cuddle_act.triggered.connect(self.trigger_cuddle)
+        wave_act = QAction("Wave Hello", menu)
+        wave_act.triggered.connect(lambda: self.trigger_wave("Hey there!"))
         flee_act = QAction("Zip Across Desktop", menu)
         flee_act.triggered.connect(self.flee_cursor)
 
         quit_act = QAction("Quit Aria", menu)
+        quit_act.triggered.connect(lambda: (self.reels_guard.close(), QApplication.quit()))
         quit_act.triggered.connect(QApplication.quit)
 
         menu.addSeparator()
         menu.addAction(cuddle_act)
+        menu.addAction(wave_act)
         menu.addAction(flee_act)
         menu.addSeparator()
         menu.addAction(quit_act)
 
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape and self.game.active:
+            self._handle_game_event(self.game.cancel("Ended game (Esc)"))
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def mousePressEvent(self, event) -> None:
         btn = event.button()
         if btn == Qt.RightButton:
-            self.toggle_pin()
+            if self.game.active:
+                self._handle_game_event(self.game.cancel("Ended game (right-click)"))
+            else:
+                self.toggle_pin()
             event.accept()
             return
         if btn == Qt.MiddleButton:
@@ -1480,6 +1780,16 @@ class AriaCompanion(QWidget):
             event.accept()
             return
         if btn == Qt.LeftButton:
+            if self.game.active:
+                scr = QGuiApplication.primaryScreen().availableGeometry()
+                evt = self.game.on_clicked(time.perf_counter(), scr, self.width(), self.height())
+                self._handle_game_event(evt)
+                event.accept()
+                return
+            if event.modifiers() & Qt.ControlModifier:
+                self.start_mini_game(via_poke=False)
+                event.accept()
+                return
             if event.modifiers() & Qt.ShiftModifier:
                 if self.anim.mood == "focus":
                     self.set_mood("idle", log_note="Focus mode off (Shift+Click)")
@@ -1492,6 +1802,11 @@ class AriaCompanion(QWidget):
             self.drag_offset = self.press_global - self.frameGeometry().topLeft()
             self.dragging = False
             self.interact.reset_drag()
+            self.physics.start_drag(
+                float(self.press_global.x()),
+                float(self.press_global.y()),
+                time.perf_counter(),
+            )
             event.accept()
 
     def mouseDoubleClickEvent(self, event) -> None:
@@ -1500,22 +1815,40 @@ class AriaCompanion(QWidget):
             self.mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        if self.game.active:
+            event.accept()
+            return
         if event.buttons() & Qt.LeftButton:
             gpos = event.globalPosition().toPoint()
             if not self.dragging and (gpos - self.press_global).manhattanLength() > 6:
                 self.dragging = True
                 self.glide_dur = 0.0
+                self.physics.cancel_drop()
                 self._peek_return_pos = None
             if self.dragging:
+                now = time.perf_counter()
                 self.move(gpos - self.drag_offset)
-                if self.interact.on_drag_move(float(gpos.x()), time.perf_counter()):
+                self.physics.update_drag(
+                    float(gpos.x()), float(gpos.y()), now, self.cfg["pet_height"]
+                )
+                if self.interact.on_drag_move(float(gpos.x()), now):
                     self._on_shaken()
             event.accept()
 
     def mouseReleaseEvent(self, event) -> None:
+        if self.game.active:
+            self.dragging = False
+            event.accept()
+            return
         if event.button() == Qt.LeftButton:
-            if not self.dragging:
+            was_dragging = self.dragging
+            if not was_dragging:
                 self._on_tapped()
+            else:
+                screen = QGuiApplication.primaryScreen().availableGeometry()
+                floor_y = float(screen.bottom() - self.height() + 34)
+                allow_drop = self.cfg["roam_mode"] == "wander"
+                self.physics.end_drag(float(self.y()), floor_y, allow_gravity=allow_drop)
             self.dragging = False
             self.interact.reset_drag()
             event.accept()
@@ -1585,20 +1918,28 @@ class AriaCompanion(QWidget):
             self.wake_up("Woken by a tap")
             return
 
+        # 5th-poke escalation: chased Aria down right after its 4-poke flee
+        if self.game.consume_fifth_poke(now):
+            self.tap_times.clear()
+            self.start_mini_game(via_poke=True)
+            return
+
         if len(self.tap_times) >= 4:
             self.tap_times.clear()
             self.anim.emote("angry", 2.8)
+            self.physics.trigger_hands("shield", now, 1.3)
             self.say("Hey! Four pokes is the limit—hands off!", 4.0)
             self.log_event("Got poked too many times and fled")
             self.flee_cursor()
         elif len(self.tap_times) == 3:
             self.anim.emote("frustrated", 1.8)
+            self.physics.trigger_hands("shield", now, 1.1)
             self.say("Easy on the tapping, boss...", 2.8)
         else:
             self.anim.emote("giggle", 1.2)
 
     # -----------------------------------------------------------------------
-    # Rendering (Unified Pose Composition + Safe Painter Cleanup)
+    # Rendering (Unified Pose Composition + Eco Mode + Context + Physics)
     # -----------------------------------------------------------------------
     def paintEvent(self, _event) -> None:
         now = time.perf_counter()
@@ -1607,25 +1948,48 @@ class AriaCompanion(QWidget):
             p.setRenderHint(QPainter.Antialiasing, True)
             p.setPen(Qt.NoPen)
 
+            # Combined opacity (Lecture Chill + Spark Vanish/Bloom)
+            total_alpha = self.context_pose.opacity_mult * self.physics_pose.vis_alpha
+            if total_alpha < 0.02:
+                return
+            p.setOpacity(clamp(total_alpha, 0.0, 1.0))
+
             a = self.anim.look.copy()
-            for mod in (self.life, self.interact):
+            for mod in (self.life, self.interact, self.context, self.game):
                 mod.apply_to_look(a)
+
+            # Fullscreen non-video app -> gently compact Aria
+            a.size *= self.context_pose.scale_mult
+
+            # Windows Power Saver -> Cozy Low-Heat Eco Ember look
+            if self._eco_blend > 0.02:
+                eb = self._eco_blend
+                a.size *= 1.0 - 0.12 * eb
+                a.glow *= 1.0 - 0.30 * eb
+                a.warm = clamp(a.warm + 0.18 * eb, 0.0, 1.0)
+                a.sat = clamp(a.sat + 0.16 * eb, 0.0, 0.90)
+                a.lid = clamp(a.lid + 0.18 * eb, 0.0, 0.85)
 
             h = self.cfg["pet_height"]
             r = h * 0.30 * a.size
 
-            composed = ComposedPose().combine(
-                (self.dance_pose, self.life_pose, self.interact_pose)
-            )
+            composed = ComposedPose().combine((
+                self.dance_pose,
+                self.life_pose,
+                self.interact_pose,
+                self.context_pose,
+                self.physics_pose,
+                self.game_pose,
+            ))
             x = composed.x
             y = a.y * h + composed.y
-            sx = composed.sx
-            sy = composed.sy
+            sx = composed.sx * self.physics_pose.vis_sx
+            sy = composed.sy * self.physics_pose.vis_sy
             rot = composed.rot
             glow = a.glow + composed.glow_delta
             a.wide = clamp(max(a.wide, composed.wide_boost), 0.0, 1.0)
 
-            breath = math.sin(now * 1.6)
+            breath = math.sin(now * (1.15 if self._eco_blend > 0.5 else 1.6))
             y += breath * h * 0.014
             sx += breath * 0.015
             sy -= breath * 0.015
@@ -1717,7 +2081,8 @@ class AriaCompanion(QWidget):
 
             base_col = flame_tint(FLAME_HALO_COLOR, a, love, 0.5)
 
-            # 0. Dance Back Layer
+            # 0. Back Layers (Flow-State Halo + Dance Back Layer)
+            self.context.draw_back(p, cx, cy, r, h, now)
             self.dance.draw_back(p, cx, cy, r, h, base_col, now)
 
             # 1. Soft Halo
@@ -1874,56 +2239,156 @@ class AriaCompanion(QWidget):
                     p.drawLine(QPointF(zx + sz, zy), QPointF(zx, zy + sz))
                     p.drawLine(QPointF(zx, zy + sz), QPointF(zx + sz, zy + sz))
 
+            # Subtle Eco leaf-dot badge when Windows Power Saver is active
+            if self._eco_blend > 0.15 and self.anim.mood != "sleep":
+                eb = self._eco_blend
+                lx = -r * 0.92
+                ly = r * 0.85
+                lr = max(4.2, h * 0.048)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(34, 197, 94, int(195 * eb)))
+                p.save()
+                p.translate(lx, ly)
+                p.rotate(-32.0)
+                p.drawEllipse(QPointF(0.0, 0.0), lr * 1.25, lr * 0.78)
+                p.restore()
+
             p.restore()
 
-            # 4.5 Feature Overlays
+            # 4.5 Feature Overlays (Embers & Hands + Dance Front + Flash + Life + Interact)
+            self.physics.draw_front(p, cx, cy, r, h, base_col, now)
             self.dance.draw_front(p, cx, cy, r, h, base_col, now)
             self.flash_fx.draw(p, cx, cy, r, now)
             self.life.draw_overlays(p, cx, cy, r, h, now)
             self.interact.draw_overlays(p, cx, cy, r, h, self.cfg["roam_mode"] == "stay", now)
+            self.game.draw_overlays(p, cx, cy, r, h, base_col, now)
 
             # 5. Speech Bubble
             if self.cfg["show_bubbles"] and self.speech_text:
-                self._draw_speech_bubble(p, cx, cy - r * 2.05)
+                self._draw_speech_bubble(p, cx, cy - r * 2.05, base_col, now)
         finally:
             p.end()
 
-    def _draw_speech_bubble(self, p: QPainter, anchor_x: float, bottom_y: float) -> None:
-        p.save()
-        font = QFont("Segoe UI", 9)
-        p.setFont(font)
+    def _draw_speech_bubble(
+        self,
+        p: QPainter,
+        anchor_x: float,
+        bottom_y: float,
+        base_col: Tuple[float, float, float],
+        now: float,
+    ) -> None:
+        age = max(0.0, now - self.speech_at)
+        rem = self.speech_until - now
+        if rem <= 0.0:
+            return
+
+        # Smooth spring pop-in (0.22s) + gentle upward fade-out (0.28s)
+        pop_t = clamp(age / 0.22, 0.0, 1.0)
+        if pop_t < 1.0:
+            scale = 0.86 + 0.14 * ease_smooth(pop_t) + 0.035 * math.sin(pop_t * math.pi)
+            alpha = ease_smooth(clamp(age / 0.14, 0.0, 1.0))
+            drift_y = (1.0 - ease_smooth(pop_t)) * 6.0
+        elif rem < 0.28:
+            fade_t = clamp(rem / 0.28, 0.0, 1.0)
+            scale = 0.95 + 0.05 * ease_smooth(fade_t)
+            alpha = ease_smooth(fade_t)
+            drift_y = -(1.0 - ease_smooth(fade_t)) * 5.0
+        else:
+            scale = 1.0
+            alpha = 1.0
+            drift_y = 0.0
+
+        hover_y = math.sin(now * 2.2 + self.speech_at) * 1.4
+
+        # Crisp modern Windows UI font stack (no external .ttf install needed)
+        font = QFont()
+        font.setFamilies(["Segoe UI Variable Text", "Inter", "Segoe UI"])
+        font.setPointSizeF(9.5)
+        font.setWeight(QFont.DemiBold)
+        font.setStyleStrategy(QFont.PreferAntialias)
+
         fm = QFontMetrics(font)
-        max_w = 235
+        max_w = 242
         flags = int(Qt.TextWordWrap)
-        text_rect = fm.boundingRect(QRect(0, 0, max_w, 120), flags, self.speech_text)
-        pad_x, pad_y = 12, 8
-        bw = text_rect.width() + pad_x * 2
-        bh = text_rect.height() + pad_y * 2
+        full_rect = fm.boundingRect(QRect(0, 0, max_w, 120), flags, self.speech_text)
+        single_line = full_rect.height() <= fm.lineSpacing() * 1.4
+        text_flags = int(Qt.TextWordWrap | (Qt.AlignHCenter if single_line else Qt.AlignLeft))
+
+        pad_x, pad_y = 16, 10
+        bw = max(64.0, float(full_rect.width()) + pad_x * 2)
+        bh = max(34.0, float(full_rect.height()) + pad_y * 2)
 
         bx = clamp(anchor_x - bw * 0.5, 8.0, self.width() - bw - 8.0)
-        by = max(6.0, bottom_y - bh - 10.0)
+        by = max(8.0, bottom_y - bh - 12.0) + drift_y + hover_y
+        tip_x = clamp(anchor_x, bx + 22.0, bx + bw - 22.0)
+        pivot = QPointF(tip_x, by + bh)
+
+        # Fast natural typewriter reveal (~68 chars/sec)
+        shown_n = min(len(self.speech_text), max(1, int(age * 68.0) + 2))
+        shown_text = self.speech_text[:shown_n]
+
+        flicker = 0.5 + 0.5 * math.sin(now * 6.2 + self.speech_at)
+        hot_rim = rgb_mix(base_col, (1.0, 0.96, 0.84), 0.52)
+
+        p.save()
+        p.setOpacity(p.opacity() * alpha)
+        p.translate(pivot)
+        p.scale(scale, scale)
+        p.translate(-pivot)
+
         rect = QRectF(bx, by, bw, bh)
+        radius = 13.5
+        bubble_path = QPainterPath()
+        bubble_path.addRoundedRect(rect, radius, radius)
 
-        p.setPen(QPen(QColor(82, 82, 91, 215), 1.0))
-        p.setBrush(QColor(20, 20, 24, 238))
-        p.drawRoundedRect(rect, 11.0, 11.0)
-
-        tip_x = clamp(anchor_x, bx + 16.0, bx + bw - 16.0)
-        tri = QPainterPath()
-        tri.moveTo(tip_x - 6.0, by + bh - 0.5)
-        tri.lineTo(tip_x, by + bh + 6.5)
-        tri.lineTo(tip_x + 6.0, by + bh - 0.5)
+        # 1. Subtle soft dark elevation shadow (keeps bubble crisp over bright windows)
         p.setPen(Qt.NoPen)
-        p.drawPath(tri)
+        p.setBrush(QColor(0, 0, 0, 58))
+        p.drawRoundedRect(rect.adjusted(-1.5, 1.0, 1.5, 3.5), radius + 1.5, radius + 1.5)
 
-        p.setPen(QColor(244, 244, 245))
-        p.drawText(
-            QRectF(bx + pad_x, by + pad_y, text_rect.width() + 6, text_rect.height() + 4),
-            flags,
-            self.speech_text,
-        )
+        # 2. Soft mood-colored firelight bloom leaking below the bottom center
+        bloom_r = min(bw * 0.55, 86.0)
+        bloom_grad = QRadialGradient(tip_x, by + bh, bloom_r)
+        bloom_grad.setColorAt(0.0, qcolor(base_col, 0.28 + 0.06 * flicker))
+        bloom_grad.setColorAt(0.55, qcolor(base_col, 0.08))
+        bloom_grad.setColorAt(1.0, qcolor(base_col, 0.0))
+        p.setBrush(bloom_grad)
+        p.drawEllipse(QPointF(tip_x, by + bh), bloom_r, 15.0)
+
+        # 3. Matte Obsidian Glass body (#101218)
+        p.setBrush(QColor(16, 18, 24, 242))
+        p.drawPath(bubble_path)
+
+        # 4. Warm firelight underglow illuminating the lower inside of the bubble
+        p.save()
+        p.setClipPath(bubble_path)
+        under_r = max(bw * 0.56, bh * 1.45)
+        under_grad = QRadialGradient(tip_x, by + bh + 3.0, under_r)
+        under_grad.setColorAt(0.0, qcolor(base_col, 0.28 + 0.06 * flicker))
+        under_grad.setColorAt(0.42, qcolor(base_col, 0.11))
+        under_grad.setColorAt(1.0, qcolor(base_col, 0.0))
+        p.setBrush(under_grad)
+        p.drawRect(rect)
         p.restore()
 
+        # 5. Directional firelight rim (bright ember along bottom center -> muted charcoal on top)
+        rim_r = max(bw * 0.60, bh * 1.65)
+        rim_grad = QRadialGradient(tip_x, by + bh, rim_r)
+        rim_grad.setColorAt(0.0, qcolor(hot_rim, 0.90 + 0.08 * flicker))
+        rim_grad.setColorAt(0.32, qcolor(base_col, 0.62))
+        rim_grad.setColorAt(0.68, QColor(95, 102, 118, 82))
+        rim_grad.setColorAt(1.0, QColor(255, 255, 255, 36))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QBrush(rim_grad), 1.25))
+        p.drawPath(bubble_path)
+
+        # 6. Crisp white text (centered on one-liners, left-aligned on multi-line guides)
+        p.setFont(font)
+        p.setPen(QColor(250, 250, 252))
+        text_box = QRectF(bx + pad_x, by + pad_y, full_rect.width() + 4.0, full_rect.height() + 4.0)
+        p.drawText(text_box, text_flags, shown_text)
+
+        p.restore()
 
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.SIG_DFL)
