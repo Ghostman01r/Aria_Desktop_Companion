@@ -39,23 +39,23 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-from aria_context import ContextEngine, ReelsGuard
-from aria_dance import DanceEngine
-from aria_interact import (
+from modules.aria_context import ContextEngine, ReelsGuard
+from modules.aria_dance import DanceEngine
+from modules.aria_interact import (
     InteractEngine,
     pick_chomp_quip,
     pick_dizzy_quip,
     send_files_to_recycle_bin,
 )
-from aria_life import LifeEngine, NetWatcher, OFFLINE_QUIPS, ONLINE_QUIPS
-from aria_panel import AriaControlPanel
-from aria_physics import PhysicsEngine
-from aria_screenshot import FlashEffect, ScreenshotWatcher, pick_screenshot_quip
-from aria_sensors import SystemSnapshot, ariaSensorWorker
-from aria_wellness import StretchWaterGuard, pick_stretch_quip
-from aria_game import GameEngine, GamePose
+from modules.aria_life import LifeEngine, NetWatcher, OFFLINE_QUIPS, ONLINE_QUIPS
+from modules.aria_panel import AriaControlPanel
+from modules.aria_physics import PhysicsEngine
+from modules.aria_screenshot import FlashEffect, ScreenshotWatcher, pick_screenshot_quip
+from modules.aria_sensors import SystemSnapshot, ariaSensorWorker
+from modules.aria_wellness import StretchWaterGuard, pick_stretch_quip
+from modules.aria_game import GameEngine, GamePose
 
-SETTINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aria_settings.json")
+SETTINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules.aria_settings.json")
 
 # Single source of truth for all persisted settings.
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -684,7 +684,7 @@ class AriaCompanion(QWidget):
         self.heart_path = build_heart_path()
         self.center = QPointF(170.0, 212.0)
 
-        # Central config dictionary (loaded automatically from aria_settings.json)
+        # Central config dictionary (loaded automatically from modules.aria_settings.json)
         self.cfg: Dict[str, Any] = dict(DEFAULT_SETTINGS)
         self.prev_roam_mode = "wander"
         self.load_settings()
