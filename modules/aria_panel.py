@@ -6,7 +6,7 @@ segmented mood/placement chips, live status pills (including Eco Power Saver
 """
 
 from typing import Dict, List, Tuple
-
+import time
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
@@ -53,6 +53,7 @@ LIFE_PHYSICS_ROWS: List[Tuple[str, str]] = [
     ("reflex_wifi", "Wi-Fi / hotspot watch"),
     ("reflex_trash", "Trash-drop recycle"),
     ("reflex_quirks", "Idle quirks"),
+    ("reflex_wisdom", "Rare quotes & facts (4-5h)"),
     ("fx_physics", "Flame inertia & drop"),
     ("fx_hands", "Occasional ember hands"),
 ]
@@ -60,6 +61,9 @@ LIFE_PHYSICS_ROWS: List[Tuple[str, str]] = [
 BEHAVIOR_ROWS: List[Tuple[str, str]] = [
     ("show_bubbles", "Speech bubbles"),
     ("track_cursor", "Eyes & hover pet"),
+    ("voice_enabled", "Voice (AnaNeural)"),
+    ("wake_enabled", "Hey Aria wake word"),
+    ("allow_input_control", "Keyboard & UI control")
 ]
 
 MOOD_CHIPS: List[Tuple[str, str, str]] = [
@@ -444,10 +448,12 @@ class AriaControlPanel(QWidget):
         self.ram_pill = _make_pill("RAM —", "neutral")
         self.media_pill = _make_pill("No music", "neutral")
         self.ctx_pill = _make_pill("Context: Normal", "neutral")
+        self.mic_pill = _make_pill("Mic: Ready", "green")
         vitals_row.addWidget(self.bat_pill)
         vitals_row.addWidget(self.cpu_pill)
         vitals_row.addWidget(self.ram_pill)
         vitals_row.addWidget(self.media_pill)
+        vitals_row.addWidget(self.mic_pill)
         vitals_row.addWidget(self.ctx_pill)
         vitals_row.addStretch()
         hl.addLayout(vitals_row)
@@ -583,6 +589,19 @@ class AriaControlPanel(QWidget):
             pl.addLayout(self._make_toggle_row(key, label))
         grid.addWidget(place_card, 0, 1)
 
+        vol_hdr = QHBoxLayout()
+        vol_hdr.addWidget(self._row_label("Voice volume"))
+        vol_hdr.addStretch()
+        self.vol_val = QLabel("80%")
+        self.vol_val.setObjectName("Muted")
+        vol_hdr.addWidget(self.vol_val)
+        pl.addLayout(vol_hdr)
+
+        self.vol_slider = QSlider(Qt.Horizontal)
+        self.vol_slider.setRange(0, 100)
+        self.vol_slider.valueChanged.connect(self._on_vol_changed)
+        pl.addWidget(self.vol_slider)
+
         # --- Tile 3 (Row 1, Col 0): SYSTEM & LAPTOP REFLEXES ---
         reflex_card, rl = _make_card("SYSTEM & LAPTOP REFLEXES")
         for key, label in REFLEX_ROWS:
@@ -621,6 +640,12 @@ class AriaControlPanel(QWidget):
         life_foot.addWidget(quirk_btn)
         ll.addLayout(life_foot)
         grid.addWidget(life_card, 1, 1)
+
+        quote_btn = QPushButton("Quote")
+        quote_btn.setObjectName("ActionBtn")
+        quote_btn.setCursor(Qt.PointingHandCursor)
+        quote_btn.clicked.connect(lambda: self.aria.life.trigger_wisdom_now(time.perf_counter()))
+        life_foot.addWidget(quote_btn)
 
         # --- Tile 5 (Row 2, Col 0): CONTEXT AWARENESS ---
         ctx_card, cl = _make_card("CONTEXT AWARENESS")
@@ -739,6 +764,10 @@ class AriaControlPanel(QWidget):
             self.roam_slider.setValue(ri)
             self.roam_val.setText(f"{ri} s")
 
+            vol = int(cfg.get("voice_volume", 80))
+            self.vol_slider.setValue(vol)
+            self.vol_val.setText(f"{vol}%")
+
             cur_idle = int(cfg["auto_sleep_sec"])
             for sec, btn in self._idle_btns.items():
                 btn.setChecked(sec == cur_idle)
@@ -819,6 +848,16 @@ class AriaControlPanel(QWidget):
             self.ctx_pill.setProperty("tone", ctx_tone)
             _repolish(self.ctx_pill)
             self.ctx_detail_label.setText(ctx_txt)
+            mic_txt = self.aria.talk.status_text()
+            self.mic_pill.setText(mic_txt)
+            mic_tone = (
+                "cyan" if "Awake" in mic_txt
+                else "green" if "Ready" in mic_txt
+                else "red" if ("Error" in mic_txt or "No runtime" in mic_txt)
+                else "neutral"
+            )
+            self.mic_pill.setProperty("tone", mic_tone)
+            _repolish(self.mic_pill)
 
             is_sleep = cur_mood == "sleep"
             self.sleep_btn.setText("Wake Up" if is_sleep else "Sleep")
@@ -875,6 +914,12 @@ class AriaControlPanel(QWidget):
         if self._syncing:
             return
         self.aria.set_setting("roam_interval", float(val), debounced=True)
+
+    def _on_vol_changed(self, val: int) -> None:
+     self.vol_val.setText(f"{val}%")
+     if self._syncing:
+         return
+     self.aria.set_setting("voice_volume", int(val), debounced=True)
 
     def _on_idle_clicked(self, sec: int) -> None:
         if self._syncing:

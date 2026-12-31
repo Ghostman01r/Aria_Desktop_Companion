@@ -4,12 +4,14 @@ __pycache__/
 *$py.class
 
 # Virtual environments
+.venv_aria/
 .venv/
 venv/
 env/
 
 # Local user settings (auto-generated on run)
 Aria_settings.json
+Aria_secrets.json
 
 # IDE & OS clutter
 .vscode/

@@ -54,6 +54,18 @@ from modules.aria_screenshot import FlashEffect, ScreenshotWatcher, pick_screens
 from modules.aria_sensors import SystemSnapshot, ariaSensorWorker
 from modules.aria_wellness import StretchWaterGuard, pick_stretch_quip
 from modules.aria_game import GameEngine, GamePose
+from modules.aria_voice import VoiceEngine
+from modules.aria_talk import (
+    AriaWakeListener,
+    GlobalHotkeyThread,
+    MOD_ALT,
+    MOD_CONTROL,
+    TalkEngine,
+    TalkPose,
+    pick_wake_quip,
+)
+from modules.aria_brain import AriaBrain
+from modules.aria_chat import AriaChatWindow
 
 SETTINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules.aria_settings.json")
 
@@ -65,6 +77,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "auto_sleep_sec": 0,
     "show_bubbles": True,
     "track_cursor": True,
+    "voice_enabled": True,
+    "voice_volume": 80,
+    "allow_input_control": True,
+    "wake_enabled": False,
     "reflex_battery": True,
     "reflex_power_saver": True,   # Windows Power Saver -> Eco Ember (15 FPS)
     "reflex_load": True,
@@ -75,6 +91,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "reflex_wifi": True,
     "reflex_trash": True,
     "reflex_quirks": True,
+    "reflex_wisdom": True,
     "ctx_fullscreen_hide": True,  # Hide on playing FS video; shrink on FS apps
     "ctx_auto_focus": True,       # Auto-Focus on code/study apps + Flow-State Halo
     "ctx_lecture_mode": True,     # Lecture/video chill mode
@@ -717,6 +734,7 @@ class AriaCompanion(QWidget):
             enable_time_rhythm=self.cfg["reflex_time_rhythm"],
             enable_wifi=self.cfg["reflex_wifi"],
             enable_quirks=self.cfg["reflex_quirks"],
+            enable_wisdom=bool(self.cfg.get("reflex_wisdom", True))
         )
         self.life_pose = self.life.step(
             now, 0.016, self.cfg["pet_height"], "idle", self.cfg["roam_mode"], True, 0.0
@@ -727,6 +745,60 @@ class AriaCompanion(QWidget):
         # Tip: set debug_fast=True once to test the full cycle in ~30 seconds, then set back to False
         self.reels_guard = ReelsGuard(debug_fast=False)
         self.reels_guard.enabled = bool(self.cfg.get("ctx_reels_guard", True))
+
+        self.voice = VoiceEngine(
+        enabled=bool(self.cfg.get("voice_enabled", True)),
+        volume=int(self.cfg.get("voice_volume", 80)),
+        base_rate=13,
+        base_pitch=15,
+        parent=self,
+        )
+        self.voice.speech_started.connect(self._on_voice_started)
+        self.voice.speech_finished.connect(self._on_voice_finished)
+        self.voice.speech_fallback.connect(self._on_voice_fallback)
+        self._convo_active = False
+        self._awaiting_voice_finish = False
+        self._convo_wait_sec = 75.0  # 1.25 min silence timeout before closing mic
+
+        self.talk = TalkEngine(enabled=bool(self.cfg.get("wake_enabled", False)))
+        self.talk_pose = TalkPose()
+        self.talk_listener = AriaWakeListener(
+            model_paths="models/hey_aria.onnx",
+            threshold=0.5,
+            cooldown_sec=2.2,
+            parent=self,
+        )
+        self.talk_listener.wake_detected.connect(self._on_wake_word)
+        self.talk_listener.error_occurred.connect(self._on_wake_error)
+        self.voice.speaking_changed.connect(self.talk_listener.set_muted)
+        self.talk_listener.set_wake_detection(self.talk.enabled)
+        self.talk_listener.set_paused(not self.talk.enabled)
+        self.talk_listener.start()
+
+        self.talk_hotkey = GlobalHotkeyThread(parent=self)
+        self.talk_hotkey.triggered.connect(self._on_hotkey_listen)
+        self.talk_hotkey.error_occurred.connect(self._on_wake_error)
+        self.talk_hotkey.start()
+        self.brain = AriaBrain(self, parent=self)
+        self.brain.thinking_changed.connect(self._on_thinking_changed)
+        self.brain.turn_finished.connect(self._on_brain_turn_finished)
+        self.talk_listener.audio_captured.connect(self.brain.process_audio)
+        self.talk_listener.capture_finished.connect(self._on_capture_finished)
+
+        self.chat_win = AriaChatWindow(self, self.brain)
+        self.chat_hotkey = GlobalHotkeyThread(
+            modifiers=MOD_CONTROL | MOD_ALT,
+            vk=ord("T"),
+            label="Ctrl+Alt+T",
+            parent=self,
+        )
+        self.chat_hotkey.triggered.connect(self.toggle_chat)
+        self.chat_hotkey.error_occurred.connect(self._on_wake_error)
+        self.chat_hotkey.start()
+
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.voice.shutdown)
 
         self.context = ContextEngine(
             enable_fullscreen_hide=self.cfg["ctx_fullscreen_hide"],
@@ -824,6 +896,7 @@ class AriaCompanion(QWidget):
             "reflex_screenshot": lambda v: setattr(self.screenshot_watcher, "enabled", v),
             "reflex_time_rhythm": lambda v: setattr(self.life, "enable_time_rhythm", v),
             "reflex_wifi": self._hook_wifi,
+            "allow_input_control": self._hook_input_control,
             "reflex_trash": lambda v: setattr(self.interact, "trash_enabled", v),
             "reflex_quirks": lambda v: setattr(self.life, "enable_quirks", v),
             "ctx_fullscreen_hide": lambda v: setattr(self.context, "enable_fullscreen_hide", v),
@@ -833,6 +906,7 @@ class AriaCompanion(QWidget):
             "fx_hands": lambda v: setattr(self.physics, "enable_hands", v),
             "stretch_guard_on": self._hook_stretch_on,
             "stretch_interval_min": self._hook_stretch_interval,
+            "wake_enabled": self._hook_wake_enabled,
         }
 
         self.log_event("Aria woke up on your desktop")
@@ -921,6 +995,16 @@ class AriaCompanion(QWidget):
         if self.panel and self.panel.isVisible():
             self.panel.sync_from_aria()
 
+        if key == "reflex_wisdom":
+         self.life.enable_wisdom = bool(value)
+
+        if key == "voice_enabled":
+         self.voice.enabled = bool(value)
+         if not self.voice.enabled:
+             self.voice.stop()
+        elif key == "voice_volume":
+            self.voice.set_volume(int(value))
+
         if key == "ctx_reels_guard":
          self.reels_guard.enabled = bool(value)
          if not self.reels_guard.enabled:
@@ -955,10 +1039,150 @@ class AriaCompanion(QWidget):
         self.stretch_guard.reset()
         self.log_event(f"Break timer set to {mins} min")
 
+    def _hook_wake_enabled(self, enabled: bool) -> None:
+        self.talk.enabled = enabled
+        self.talk_listener.set_wake_detection(enabled)
+        if not enabled:
+            self.talk.end_listening()
+        self._sync_wake_pause()
+        self.log_event("Always-on 'Hey Aria' ON" if enabled else "Mic set to Hotkey (Ctrl+Alt+A)")
+
+    def _hook_input_control(self, enabled: bool) -> None:
+        if hasattr(self, "brain"):
+            self.brain.controller.enabled = bool(enabled)
+        self.log_event("Keyboard & UI control ON" if enabled else "Keyboard & UI control LOCKED")
+        
+    def _sync_wake_pause(self) -> None:
+        if not hasattr(self, "talk_listener"):
+            return
+        auto_pause = self.is_power_saver_active() or self._hidden_for_fs
+        self.talk.auto_paused = auto_pause
+        want_mic = (self.talk.enabled or self.talk.is_listening or self._convo_active) and not auto_pause
+        self.talk_listener.set_paused(not want_mic)
+
+    def _trigger_listen_session(self, source: str = "hotkey", score: float = 0.0) -> None:
+        now = time.perf_counter()
+        prev_mood = self.anim.mood
+        if prev_mood == "sleep":
+            self.anim.mood = "idle"
+            self.manual_mood_lock = False
+            self.auto_slept = False
+
+        self._convo_active = True
+        self._awaiting_voice_finish = False
+        self.talk.in_conversation = True
+        self.talk.trigger_wake(now, listen_duration=self._convo_wait_sec + 5.0)
+        self.talk_listener.start_capture(wait_sec=self._convo_wait_sec)
+        self._sync_wake_pause()
+
+        self.anim.emote("startled" if prev_mood == "sleep" else "curious", 2.2)
+        self.anim.burst(now, 8, 0.85, 1.15)
+        self.physics.trigger_hands("wave", now, 1.55)
+
+        period = self.life.time_period_name()
+        reply = pick_wake_quip(mood=prev_mood, time_period=period)
+        self._show_bubble(reply, duration=4.0)
+
+        note = (
+            f"Heard 'Hey Aria' ({score:.2f})"
+            if source == "wake"
+            else f"Started conversation ({self.talk.hotkey_label})"
+        )
+        self.log_event(note)
+
+        if self.chat_win.isVisible():
+            self.chat_win.refresh_status()
+        if self.panel and self.panel.isVisible():
+            self.panel.sync_from_aria()
+
+    def _resume_convo_listen(self) -> None:
+        if not self._convo_active or self.anim.mood == "sleep":
+            return
+        if self.talk.is_listening or self.talk.is_thinking:
+            return
+        if hasattr(self, "voice") and self.voice.is_speaking:
+            return
+        now = time.perf_counter()
+        self.talk.continue_listening(now, listen_duration=self._convo_wait_sec + 5.0)
+        self.talk_listener.start_capture(wait_sec=self._convo_wait_sec)
+        self._sync_wake_pause()
+        if self.chat_win.isVisible():
+            self.chat_win.refresh_status()
+        if self.panel and self.panel.isVisible():
+            self.panel.sync_from_aria()
+
+    def end_conversation(self, reason: str = "Conversation ended", announce: bool = False) -> None:
+        if not self._convo_active and not self.talk.is_listening:
+            return
+        self._convo_active = False
+        self._awaiting_voice_finish = False
+        self.talk.in_conversation = False
+        self.talk.end_listening()
+        self.talk_listener.cancel_capture()
+        self._sync_wake_pause()
+        if announce:
+            self._show_bubble("Standing by—press Ctrl+Alt+A anytime!", duration=3.2)
+        self.log_event(reason)
+        if hasattr(self, "chat_win") and self.chat_win.isVisible():
+            self.chat_win.refresh_status()
+        if self.panel and self.panel.isVisible():
+            self.panel.sync_from_aria()
+
+    def _on_capture_finished(self, got_speech: bool) -> None:
+        self.talk.end_listening()
+        if not got_speech and self._convo_active:
+            self.end_conversation("Conversation timed out (idle)", announce=True)
+            return
+        self._sync_wake_pause()
+        if hasattr(self, "chat_win") and self.chat_win.isVisible():
+            self.chat_win.refresh_status()
+        if self.panel and self.panel.isVisible():
+            self.panel.sync_from_aria()
+
+    def _on_brain_turn_finished(self, source: str) -> None:
+        if not self._convo_active or source != "voice":
+            return
+        if not self._awaiting_voice_finish:
+            QTimer.singleShot(700, self._resume_convo_listen)
+
+    def _on_thinking_changed(self, active: bool) -> None:
+        self.talk.set_thinking(active, time.perf_counter())
+        if self.panel and self.panel.isVisible():
+            self.panel.sync_from_aria()
+
+    def toggle_chat(self) -> None:
+        self.chat_win.toggle_near_aria()
+
+    def _on_wake_word(self, name: str, score: float) -> None:
+        self._trigger_listen_session(source="wake", score=score)
+
+    def _on_hotkey_listen(self) -> None:
+        if self._convo_active or self.talk.is_listening:
+            self.end_conversation("Stopped conversation (hotkey)", announce=True)
+            return
+        self._trigger_listen_session(source="hotkey")
+
+    def _on_wake_error(self, msg: str) -> None:
+        self.talk.last_error = msg
+        print(f"[Aria Talk] {msg}", flush=True)
+        self.log_event("Wake word unavailable (check model/mic)")
+        if self.panel and self.panel.isVisible():
+            self.panel.sync_from_aria()
+
     def shutdown_modules(self) -> None:
         self.sensors.stop()
         self.dance.shutdown()
         self.net_watcher.stop()
+        if hasattr(self, "talk_hotkey"):
+            self.talk_hotkey.stop()
+        if hasattr(self, "chat_hotkey"):
+            self.chat_hotkey.stop()
+        if hasattr(self, "talk_listener"):
+            self.talk_listener.stop()
+        if hasattr(self, "brain"):
+            self.brain.shutdown()
+        if hasattr(self, "chat_win"):
+            self.chat_win.close()
 
     # -----------------------------------------------------------------------
     # Activity Log & Panel
@@ -1094,13 +1318,63 @@ class AriaCompanion(QWidget):
             return "music"
         return "idle"
 
-    def say(self, text: str, duration: float = 5.0) -> None:
-        if not self.cfg["show_bubbles"]:
+    def _show_bubble(self, text: str, duration: float = 5.0) -> None:
+        if not text or not self.cfg.get("show_bubbles", True):
             return
         now = time.perf_counter()
         self.speech_text = text
         self.speech_at = now
         self.speech_until = now + max(1.5, duration)
+
+    def _on_voice_started(self, text: str, duration: float) -> None:
+        # Hold the bubble open while audio is playing (closed cleanly on speech_finished)
+        self._show_bubble(text, max(duration, 25.0))
+
+    def _on_voice_finished(self) -> None:
+        self._awaiting_voice_finish = False
+        if self.speech_text:
+            self.speech_until = min(self.speech_until, time.perf_counter() + 1.0)
+        if self._convo_active:
+            QTimer.singleShot(450, self._resume_convo_listen)
+
+    def _on_voice_fallback(self, text: str, duration: float = 5.0) -> None:
+        self._awaiting_voice_finish = False
+        self._show_bubble(text, duration)
+        if self._convo_active:
+            QTimer.singleShot(700, self._resume_convo_listen)
+
+    def say(self, text: str, duration: float = 5.0, force_voice: bool = False) -> None:
+        if not text:
+            return
+        if hasattr(self, "voice"):
+            ctx_txt = self.context.status_text() if hasattr(self, "context") else ""
+            music_on = (
+                self.anim.mood == "music"
+                or bool(getattr(getattr(self, "latest_snap", None), "music_playing", False))
+                or text.startswith(("Vibing to ", "Ooh, music!", "Nice track"))
+            )
+            suppress_voice = (
+                not force_voice
+                and (
+                    self.anim.mood == "focus"
+                    or music_on
+                    or any(k in ctx_txt for k in ("Focus", "Flow"))
+                )
+            )
+
+            cur_emo = getattr(self.anim, "emotion", "") or self.anim.mood
+            handled_by_voice = self.voice.speak(
+                text,
+                emotion=cur_emo,
+                suppress=suppress_voice,
+                offline=bool(getattr(self.life, "is_offline", False)),
+                duration=duration,
+            )
+            if handled_by_voice:
+                self._awaiting_voice_finish = True
+                return
+        self._awaiting_voice_finish = False
+        self._show_bubble(text, duration)
 
     def set_mood(self, mood: str, log_note: Optional[str] = None) -> None:
         if mood not in MOOD_LOOKS:
@@ -1649,6 +1923,13 @@ class AriaCompanion(QWidget):
             or self._peek_return_pos is not None
             or calm_hold
         )
+
+        ctx_txt = self.context.status_text() if hasattr(self, "context") else ""
+        suppress_wisdom = (
+            any(k in ctx_txt for k in ("Focus", "Study", "Flow", "Lecture", "FS "))
+            or (hasattr(self, "reels_guard") and self.reels_guard.overlay.isVisible())
+        )
+
         self.life_pose, life_evt = self.life.step(
             now=now,
             dt=dt,
@@ -1657,7 +1938,9 @@ class AriaCompanion(QWidget):
             roam_mode=roam_mode,
             is_busy=is_busy,
             idle_sec=idle_sec,
+            suppress_wisdom=suppress_wisdom,
         )
+
         if life_evt:
             etype = life_evt.get("type")
             if etype == "late_yawn":
@@ -1674,12 +1957,27 @@ class AriaCompanion(QWidget):
                 self.log_event("Spark sneeze!")
             elif etype == "peek":
                 self._start_edge_peek(now)
+            elif etype == "wisdom":
+                self.react_from_ai({
+                    "emotion": "curious",
+                    "speech": life_evt.get("speech", ""),
+                    "duration": life_evt.get("duration", 8.0),
+                })
+                if life_evt.get("log"):
+                    self.log_event(life_evt["log"])
 
         # Trigger stretch ember hands when auto-stretch quirk starts
         if self.life._quirk == "stretch" and (now - self.life._quirk_at) < 0.08:
             self.physics.trigger_hands("stretch", now, 1.65)
 
         self.interact_pose = self.interact.step(now, dt, pet_h)
+
+        self._sync_wake_pause()
+        self.talk_pose = self.talk.step(now, dt, pet_h, self.talk_listener.mic_level)
+
+        if self.talk.is_thinking:
+            look_x = 0.46 + math.sin(now * 1.1) * 0.08
+            look_y = -0.54 + math.cos(now * 0.9) * 0.06
 
         self.anim.step(now, dt, look_x, look_y, eco_mode=eco_on)
         self.update()
@@ -1708,6 +2006,20 @@ class AriaCompanion(QWidget):
                 background-color: #252c3e;
             }
         """)
+
+        listen_act = QAction("Listen Now (Ctrl+Alt+A)", menu)
+        listen_act.triggered.connect(self._on_hotkey_listen)
+        menu.addAction(listen_act)
+
+        chat_act = QAction("Open Chat Box (Ctrl+Alt+T)", menu)
+        chat_act.triggered.connect(self.toggle_chat)
+        menu.addAction(chat_act)
+
+        wake_act = QAction("Wake Word (Hey Aria)", menu)
+        wake_act.setCheckable(True)
+        wake_act.setChecked(bool(self.cfg.get("wake_enabled", True)))
+        wake_act.triggered.connect(lambda checked: self.set_setting("wake_enabled", checked))
+        menu.addAction(wake_act)
 
         panel_act = QAction("Open Control Panel...", menu)
         panel_act.triggered.connect(self.open_panel)
@@ -1955,7 +2267,7 @@ class AriaCompanion(QWidget):
             p.setOpacity(clamp(total_alpha, 0.0, 1.0))
 
             a = self.anim.look.copy()
-            for mod in (self.life, self.interact, self.context, self.game):
+            for mod in (self.life, self.interact, self.context, self.game, self.talk):
                 mod.apply_to_look(a)
 
             # Fullscreen non-video app -> gently compact Aria
@@ -1980,6 +2292,7 @@ class AriaCompanion(QWidget):
                 self.context_pose,
                 self.physics_pose,
                 self.game_pose,
+                self.talk_pose,
             ))
             x = composed.x
             y = a.y * h + composed.y
@@ -2082,6 +2395,7 @@ class AriaCompanion(QWidget):
             base_col = flame_tint(FLAME_HALO_COLOR, a, love, 0.5)
 
             # 0. Back Layers (Flow-State Halo + Dance Back Layer)
+            self.talk.draw_back(p, cx, cy, r, h, base_col, now)
             self.context.draw_back(p, cx, cy, r, h, now)
             self.dance.draw_back(p, cx, cy, r, h, base_col, now)
 
@@ -2256,6 +2570,7 @@ class AriaCompanion(QWidget):
             p.restore()
 
             # 4.5 Feature Overlays (Embers & Hands + Dance Front + Flash + Life + Interact)
+            self.talk.draw_front(p, cx, cy, r, h, base_col, now)
             self.physics.draw_front(p, cx, cy, r, h, base_col, now)
             self.dance.draw_front(p, cx, cy, r, h, base_col, now)
             self.flash_fx.draw(p, cx, cy, r, now)
